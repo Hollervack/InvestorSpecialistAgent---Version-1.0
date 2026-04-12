@@ -218,3 +218,6 @@ data/processed/
 
 # Modelos entrenados (binarios grandes)
 src/models/*.keras
+
+# Logs
+*.log
