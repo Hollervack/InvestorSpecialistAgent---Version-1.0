@@ -1,4 +1,5 @@
 absl-py==2.4.0
+anyio==4.13.0
 astunparse==1.6.3
 beautifulsoup4==4.14.3
 certifi==2026.2.25
@@ -13,7 +14,10 @@ frozendict==2.4.7
 gast==0.7.0
 google-pasta==0.2.0
 grpcio==1.80.0
+h11==0.16.0
 h5py==3.16.0
+httpcore==1.0.9
+httpx==0.28.1
 idna==3.11
 joblib==1.5.3
 keras==3.14.0
@@ -40,6 +44,8 @@ pycparser==3.0
 Pygments==2.20.0
 pyparsing==3.3.2
 python-dateutil==2.9.0.post0
+python-dotenv==1.2.2
+python-telegram-bot==22.7
 pytz==2026.1.post1
 requests==2.33.1
 rich==14.3.4
