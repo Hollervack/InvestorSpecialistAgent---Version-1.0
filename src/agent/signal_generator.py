@@ -1,15 +1,9 @@
 from src.features.indicators import calculate_all_indicators
+from src.notifications.telegram_notifier import send_telegram_message
 import numpy as np
-import pandas as pd
 from sklearn.preprocessing import MinMaxScaler
 from tensorflow.keras.models import load_model
 import yfinance as yf
-import sys
-import os
-
-# Fix de path
-project_root = os.path.dirname(os.path.dirname(os.path.dirname(
-    os.path.abspath(__file__))))
 
 
 def get_fresh_data(window=60):
@@ -37,7 +31,7 @@ def prepare_latest_window(df, window=60):
     data_scaled = scaler.fit_transform(data)
 
     X = np.array([data_scaled])  # shape: (1, 60, 6)
-    return X, scaler, df[features].values
+    return X, scaler
 
 
 def generate_signal():
@@ -48,7 +42,7 @@ def generate_signal():
     df = get_fresh_data()
 
     # 2. Preparar ventana
-    X, scaler, raw_data = prepare_latest_window(df)
+    X, scaler = prepare_latest_window(df)
 
     # 3. Cargar modelo
     print("🧠 Cargando modelo LSTM...")
@@ -102,6 +96,17 @@ def generate_signal():
     print(f"🎯 SEÑAL:  {signal}")
     print(f"📝 Razón:  {reason}")
     print("="*50)
+
+    message = (
+        f"<b>📊 GOOGL - Señal del día</b>\n\n"
+        f"💰 Precio actual:   <b>${current_price:.2f}</b>\n"
+        f"🔮 Precio predicho: <b>${predicted_price:.2f}</b>\n"
+        f"📈 Cambio esperado: <b>{price_change:+.2f}%</b>\n"
+        f"📊 RSI:             <b>{rsi:.1f}</b>\n\n"
+        f"🎯 Señal: <b>{signal}</b>\n"
+        f"📝 {reason}"
+    )
+    send_telegram_message(message)
 
     return signal, predicted_price, current_price
 
