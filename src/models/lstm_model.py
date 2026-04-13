@@ -1,5 +1,8 @@
+import glob
+import os
 import numpy as np
 import pandas as pd
+from datetime import datetime
 from sklearn.preprocessing import MinMaxScaler
 from tensorflow.keras.models import Sequential
 from tensorflow.keras.layers import LSTM, Dense, Dropout
@@ -10,16 +13,53 @@ from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+# Directorio donde se guardan los modelos entrenados
+MODELS_DIR = "src/models"
+
+
+# ── Versionado de modelos ──────────────────────────────────────────────────────
+
+def _model_filename(ticker: str) -> str:
+    """Genera el nombre de fichero con timestamp para un nuevo modelo."""
+    ts = datetime.now().strftime("%Y%m%d_%H%M")
+    return os.path.join(MODELS_DIR, f"{ticker.upper()}_lstm_{ts}.keras")
+
+
+def get_latest_model_path(ticker: str) -> str:
+    """
+    Devuelve la ruta del modelo más reciente para el ticker dado.
+    Los ficheros se nombran con timestamp (YYYYMMDD_HHMM), por lo que el
+    orden lexicográfico coincide con el cronológico.
+
+    Raises:
+        FileNotFoundError: si no existe ningún modelo entrenado para ese ticker.
+    """
+    pattern = os.path.join(MODELS_DIR, f"{ticker.upper()}_lstm_*.keras")
+    candidates = sorted(glob.glob(pattern))
+    if not candidates:
+        raise FileNotFoundError(
+            f"No se encontró ningún modelo para '{ticker}' en {MODELS_DIR}. "
+            "Ejecuta el entrenamiento primero."
+        )
+    latest = candidates[-1]
+    logger.debug("Modelo más reciente para %s: %s", ticker, latest)
+    return latest
+
+
+def list_model_versions(ticker: str) -> list[str]:
+    """Devuelve la lista de todas las versiones guardadas para un ticker."""
+    pattern = os.path.join(MODELS_DIR, f"{ticker.upper()}_lstm_*.keras")
+    return sorted(glob.glob(pattern))
+
+
+# ── Pipeline de datos ──────────────────────────────────────────────────────────
 
 def prepare_data(filepath: str = None, window: int = None):
     """
     Prepara los datos para el LSTM.
     window = cuántos días anteriores usa para predecir el siguiente.
     """
-    filepath = filepath or get("model", "model_path").replace(
-        "src/models/googl_lstm.keras", get("data", "processed_path")
-    )
-    filepath = filepath if filepath != get("model", "model_path") else get("data", "processed_path")
+    filepath = filepath or get("data", "processed_path")
     window = window or get("model", "window")
     features = get("model", "features")
     train_split = get("model", "train_split")
@@ -55,9 +95,7 @@ def prepare_data(filepath: str = None, window: int = None):
 
 
 def build_model(input_shape: tuple) -> Sequential:
-    """
-    Construye la arquitectura del modelo LSTM.
-    """
+    """Construye la arquitectura del modelo LSTM."""
     lstm_units = get("model", "lstm_units")
     dense_units = get("model", "dense_units")
     dropout = get("model", "dropout")
@@ -75,14 +113,21 @@ def build_model(input_shape: tuple) -> Sequential:
     return model
 
 
-def train_model(model, X_train, y_train, X_test, y_test, epochs: int = None):
+def train_model(model, X_train, y_train, X_test, y_test,
+                ticker: str = None, epochs: int = None):
     """
-    Entrena el modelo LSTM con early stopping.
+    Entrena el modelo LSTM con early stopping y lo guarda con timestamp.
+
+    El fichero se guarda como:
+        src/models/{TICKER}_lstm_{YYYYMMDD_HHMM}.keras
+
+    Devuelve (history, saved_path).
     """
+    ticker = (ticker or get("data", "ticker")).upper()
     epochs = epochs or get("model", "epochs")
     batch_size = get("model", "batch_size")
     patience = get("model", "early_stopping_patience")
-    model_path = get("model", "model_path")
+    save_path = _model_filename(ticker)
 
     early_stop = EarlyStopping(
         monitor="val_loss",
@@ -90,7 +135,8 @@ def train_model(model, X_train, y_train, X_test, y_test, epochs: int = None):
         restore_best_weights=True,
     )
 
-    logger.info("Iniciando entrenamiento | epochs=%d | batch_size=%d", epochs, batch_size)
+    logger.info("Iniciando entrenamiento | ticker=%s | epochs=%d | batch_size=%d",
+                ticker, epochs, batch_size)
     history = model.fit(
         X_train, y_train,
         epochs=epochs,
@@ -100,17 +146,18 @@ def train_model(model, X_train, y_train, X_test, y_test, epochs: int = None):
         verbose=1,
     )
 
-    model.save(model_path)
-    logger.info("Modelo guardado en %s", model_path)
-    return history
+    os.makedirs(MODELS_DIR, exist_ok=True)
+    model.save(save_path)
+    logger.info("Modelo guardado en %s", save_path)
+    return history, save_path
 
 
-def evaluate_model(model, X_test, y_test, scaler, n_features: int = None):
-    """
-    Evalúa el modelo y guarda una gráfica de predicciones vs realidad.
-    """
+def evaluate_model(model, X_test, y_test, scaler,
+                   ticker: str = None, n_features: int = None):
+    """Evalúa el modelo y guarda una gráfica de predicciones vs realidad."""
     import matplotlib.pyplot as plt
 
+    ticker = (ticker or get("data", "ticker")).upper()
     n_features = n_features or len(get("model", "features"))
     predictions = model.predict(X_test)
 
@@ -125,11 +172,11 @@ def evaluate_model(model, X_test, y_test, scaler, n_features: int = None):
     plt.figure(figsize=(14, 6))
     plt.plot(real_prices, label="Precio real", color="blue")
     plt.plot(predictions_real, label="Predicción LSTM", color="red", linestyle="--")
-    plt.title(f"{get('data', 'ticker')} - Precio Real vs Predicción LSTM")
+    plt.title(f"{ticker} - Precio Real vs Predicción LSTM")
     plt.legend()
     plt.grid(True)
 
-    output_path = "data/processed/lstm_predictions.png"
+    output_path = f"data/processed/{ticker}_lstm_predictions.png"
     plt.savefig(output_path)
     plt.show()
     logger.info("Evaluación completada. Gráfica guardada en %s", output_path)
@@ -138,5 +185,5 @@ def evaluate_model(model, X_test, y_test, scaler, n_features: int = None):
 if __name__ == "__main__":
     X_train, X_test, y_train, y_test, scaler, features = prepare_data()
     model = build_model((X_train.shape[1], X_train.shape[2]))
-    history = train_model(model, X_train, y_train, X_test, y_test)
+    history, path = train_model(model, X_train, y_train, X_test, y_test)
     evaluate_model(model, X_test, y_test, scaler)
