@@ -173,10 +173,11 @@ def cmd_schedule(args: argparse.Namespace) -> None:
     ticker   = _resolve_ticker(args.ticker)
     run_time = get("scheduler", "run_time")
 
-    logger.info(
-        "=== MODO SCHEDULE | ticker=%s | hora=%s ===", ticker, run_time
-    )
-    print(f"Scheduler activo — ejecutará la señal de {ticker} cada día a las {run_time}.")
+    # Acepta tanto un string único ("15:30") como una lista (["09:30", "15:30"])
+    run_times = [run_time] if isinstance(run_time, str) else list(run_time)
+
+    logger.info("=== MODO SCHEDULE | ticker=%s | horas=%s ===", ticker, run_times)
+    print(f"Scheduler activo — ejecutará la señal de {ticker} a las: {', '.join(run_times)}")
     print("Pulsa Ctrl+C para detener.\n")
 
     def _job():
@@ -187,7 +188,9 @@ def cmd_schedule(args: argparse.Namespace) -> None:
         except Exception as e:
             logger.error("Error durante la ejecución programada: %s", e)
 
-    schedule.every().day.at(run_time).do(_job)
+    for hora in run_times:
+        schedule.every().day.at(hora).do(_job)
+        logger.info("Programado: %s a las %s", ticker, hora)
 
     while True:
         schedule.run_pending()
