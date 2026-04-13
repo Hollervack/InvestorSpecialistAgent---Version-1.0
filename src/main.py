@@ -1,0 +1,199 @@
+"""
+Punto de entrada principal del InvestorSpecialistAgent.
+
+Modos de ejecución:
+  signal    — genera la señal del día para un ticker y la envía por Telegram
+  backtest  — ejecuta el backtest sobre datos históricos
+  history   — muestra las últimas señales guardadas en la base de datos
+  schedule  — ejecuta el modo 'signal' de forma automática cada día a la hora
+               configurada en settings.yaml
+
+Ejemplos:
+  python -m src.main signal --ticker AAPL
+  python -m src.main backtest --ticker MSFT --start 2023-01-01
+  python -m src.main history --ticker GOOGL --limit 10
+  python -m src.main schedule --ticker GOOGL
+"""
+import argparse
+import sys
+
+from src.utils.config import get
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+# ── helpers ────────────────────────────────────────────────────────────────────
+
+def _resolve_ticker(args_ticker: str | None) -> str:
+    """Devuelve el ticker del argumento CLI o, si no se proporcionó, el del config."""
+    return (args_ticker or get("data", "ticker")).upper()
+
+
+def _resolve_paths(ticker: str) -> None:
+    """
+    Sustituye el placeholder {ticker} en las rutas del config en tiempo de ejecución,
+    sin modificar el fichero YAML (se hace sobre la caché en memoria).
+    """
+    from src.utils import config as cfg_module
+    cfg = cfg_module.load_config()
+    for section in ("data",):
+        for key in ("raw_path", "processed_path"):
+            if "{ticker}" in cfg[section][key]:
+                cfg[section][key] = cfg[section][key].replace("{ticker}", ticker)
+    if "{ticker}" in cfg["model"]["model_path"]:
+        cfg["model"]["model_path"] = cfg["model"]["model_path"].replace("{ticker}", ticker)
+
+
+# ── modos ──────────────────────────────────────────────────────────────────────
+
+def cmd_signal(args: argparse.Namespace) -> None:
+    ticker = _resolve_ticker(args.ticker)
+    _resolve_paths(ticker)
+
+    # Actualiza el ticker en config para que lo usen los módulos internos
+    from src.utils import config as cfg_module
+    cfg_module.load_config()["data"]["ticker"] = ticker
+
+    logger.info("=== MODO SIGNAL | ticker=%s ===", ticker)
+    from src.agent.signal_generator import generate_signal
+    from src.database.signal_store import save_signal
+
+    signal, predicted_price, current_price = generate_signal()
+
+    # Persistir en la base de datos
+    save_signal(
+        ticker=ticker,
+        current_price=current_price,
+        signal=signal,
+        reason="Señal combinada LSTM + RSI + Bollinger",
+        predicted_price=predicted_price,
+        source="live",
+    )
+
+
+def cmd_backtest(args: argparse.Namespace) -> None:
+    ticker = _resolve_ticker(args.ticker)
+    logger.info("=== MODO BACKTEST | ticker=%s ===", ticker)
+
+    from src.backtesting.backtest import run_backtest
+    summary = run_backtest(
+        ticker=ticker,
+        start_date=args.start or None,
+        end_date=args.end or None,
+        save_to_db=not args.no_db,
+    )
+
+    print("\n" + "=" * 55)
+    print(f"  BACKTEST  {summary['ticker']}  |  {summary['period']}")
+    print("=" * 55)
+    bd = summary["signals_breakdown"]
+    print(f"  Total señales : {summary['total_signals']}")
+    print(f"    COMPRA  : {bd['COMPRA']}")
+    print(f"    VENDE   : {bd['VENDE']}")
+    print(f"    ESPERA  : {bd['ESPERA']}")
+    print(f"  Tasa de acierto          : {summary['hit_rate_pct']:.1f}%")
+    print(f"  Retorno medio/operación  : {summary['avg_return_pct']:+.2f}%")
+    print(f"  Retorno acumulado sim.   : {summary['total_return_pct']:+.2f}%")
+    print("=" * 55 + "\n")
+
+
+def cmd_history(args: argparse.Namespace) -> None:
+    ticker = _resolve_ticker(args.ticker) if args.ticker else None
+    logger.info("=== MODO HISTORY | ticker=%s | limit=%d ===", ticker or "ALL", args.limit)
+
+    from src.database.signal_store import get_signals
+    signals = get_signals(ticker=ticker, limit=args.limit)
+
+    if not signals:
+        print("No hay señales registradas aún.")
+        return
+
+    header = f"{'Fecha':>20}  {'Ticker':>6}  {'Señal':>7}  {'Precio':>8}  {'Predicho':>8}  {'RSI':>5}"
+    print("\n" + header)
+    print("-" * len(header))
+    for s in signals:
+        pred = f"${s['predicted_price']:.2f}" if s["predicted_price"] else "  —  "
+        rsi  = f"{s['rsi']:.1f}" if s["rsi"] else " —"
+        print(
+            f"{s['timestamp']:>20}  {s['ticker']:>6}  {s['signal']:>7}  "
+            f"${s['current_price']:>7.2f}  {pred:>8}  {rsi:>5}"
+        )
+    print()
+
+
+def cmd_schedule(args: argparse.Namespace) -> None:
+    import schedule
+    import time
+
+    ticker   = _resolve_ticker(args.ticker)
+    run_time = get("scheduler", "run_time")
+
+    logger.info(
+        "=== MODO SCHEDULE | ticker=%s | hora=%s ===", ticker, run_time
+    )
+    print(f"Scheduler activo — ejecutará la señal de {ticker} cada día a las {run_time}.")
+    print("Pulsa Ctrl+C para detener.\n")
+
+    def _job():
+        logger.info("Scheduler: ejecutando señal para %s", ticker)
+        try:
+            args_signal = argparse.Namespace(ticker=ticker)
+            cmd_signal(args_signal)
+        except Exception as e:
+            logger.error("Error durante la ejecución programada: %s", e)
+
+    schedule.every().day.at(run_time).do(_job)
+
+    while True:
+        schedule.run_pending()
+        time.sleep(30)
+
+
+# ── CLI ────────────────────────────────────────────────────────────────────────
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="investor-agent",
+        description="InvestorSpecialistAgent — señales de inversión basadas en LSTM + indicadores técnicos",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # signal
+    p_signal = sub.add_parser("signal", help="Genera la señal del día")
+    p_signal.add_argument("--ticker", default=None, help="Símbolo del activo (ej. AAPL)")
+
+    # backtest
+    p_bt = sub.add_parser("backtest", help="Ejecuta el backtest histórico")
+    p_bt.add_argument("--ticker", default=None, help="Símbolo del activo")
+    p_bt.add_argument("--start", default=None, help="Fecha inicio YYYY-MM-DD")
+    p_bt.add_argument("--end",   default=None, help="Fecha fin YYYY-MM-DD")
+    p_bt.add_argument("--no-db", action="store_true", help="No guardar en base de datos")
+
+    # history
+    p_hist = sub.add_parser("history", help="Muestra el historial de señales")
+    p_hist.add_argument("--ticker", default=None, help="Filtrar por ticker")
+    p_hist.add_argument("--limit",  type=int, default=20, help="Número de registros")
+
+    # schedule
+    p_sched = sub.add_parser("schedule", help="Ejecuta la señal diariamente de forma automática")
+    p_sched.add_argument("--ticker", default=None, help="Símbolo del activo")
+
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
+    args   = parser.parse_args()
+
+    dispatch = {
+        "signal":   cmd_signal,
+        "backtest": cmd_backtest,
+        "history":  cmd_history,
+        "schedule": cmd_schedule,
+    }
+    dispatch[args.command](args)
+
+
+if __name__ == "__main__":
+    main()

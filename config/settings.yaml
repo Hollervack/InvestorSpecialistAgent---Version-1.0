@@ -2,8 +2,8 @@ data:
   ticker: GOOGL
   start_date: "2018-01-01"
   period_live: "6mo"
-  raw_path: data/raw/googl_raw.csv
-  processed_path: data/processed/googl_processed.csv
+  raw_path: data/raw/{ticker}_raw.csv
+  processed_path: data/processed/{ticker}_processed.csv
 
 model:
   window: 60
@@ -22,7 +22,7 @@ model:
   batch_size: 32
   epochs: 1000
   early_stopping_patience: 20
-  model_path: src/models/googl_lstm.keras
+  model_path: src/models/{ticker}_lstm.keras
   train_split: 0.8
 
 indicators:
@@ -34,6 +34,18 @@ signals:
   lstm_threshold: 1.5
   rsi_overbought: 70
   rsi_oversold: 30
+
+backtesting:
+  start_date: "2022-01-01"
+  end_date: null          # null = today
+  min_rows: 100           # mínimo de filas para que el backtest sea válido
+
+scheduler:
+  run_time: "09:00"       # hora de ejecución diaria (formato HH:MM)
+  timezone: "Europe/Madrid"
+
+database:
+  path: data/signals.db
 
 logging:
   level: INFO
