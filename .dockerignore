@@ -1,0 +1,41 @@
+# Datos descargados y procesados (se montan como volumen)
+data/raw/
+data/processed/
+
+# Modelos entrenados (binarios grandes)
+src/models/*.keras
+
+# Logs
+logs/
+
+# Entornos virtuales
+.venv/
+venv/
+env/
+
+# Cache de Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Tests y coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE
+.vscode/
+.idea/
+
+# Variables de entorno (¡NUNCA incluir en imagen!)
+.env
+.envrc
+
+# Git
+.git/
+.gitignore
+
+# Documentación y notebooks
+notebooks/
+*.md
+LICENSE

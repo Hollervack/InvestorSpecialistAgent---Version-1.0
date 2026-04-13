@@ -4,6 +4,8 @@ pandas==3.0.2
 pytest==8.3.5
 pyyaml==6.0.2
 requests==2.33.1
+schedule==1.2.2
 scikit-learn==1.8.0
+streamlit==1.45.0
 tensorflow==2.16.2
 yfinance==1.2.1

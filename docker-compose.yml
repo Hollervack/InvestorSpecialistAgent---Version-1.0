@@ -1,0 +1,29 @@
+services:
+
+  # ── Agente: señal diaria ────────────────────────────────────────────────────
+  agent:
+    build: .
+    command: ["schedule", "--ticker", "GOOGL"]
+    env_file: .env           # TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID
+    volumes:
+      - ./data:/app/data     # persistir datos descargados y señales
+      - ./logs:/app/logs     # persistir logs
+      - ./src/models:/app/src/models   # persistir modelos entrenados
+    restart: unless-stopped
+
+  # ── Dashboard Streamlit ─────────────────────────────────────────────────────
+  dashboard:
+    build: .
+    command: ["streamlit", "run", "src/dashboard/app.py",
+              "--server.port=8501", "--server.address=0.0.0.0"]
+    entrypoint: []           # sobreescribe el ENTRYPOINT del Dockerfile
+    ports:
+      - "8501:8501"
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./src/models:/app/src/models
+    depends_on:
+      - agent
+    restart: unless-stopped

@@ -4,6 +4,7 @@ from sklearn.preprocessing import MinMaxScaler
 from tensorflow.keras.models import load_model
 
 from src.features.indicators import calculate_all_indicators
+from src.models.lstm_model import get_latest_model_path
 from src.notifications.telegram_notifier import send_telegram_message
 from src.utils.config import get
 from src.utils.logger import get_logger
@@ -70,7 +71,6 @@ def generate_signal():
     Retorna (signal, predicted_price, current_price).
     """
     ticker_symbol = get("data", "ticker")
-    model_path = get("model", "model_path")
     lstm_threshold = get("signals", "lstm_threshold")
     rsi_overbought = get("signals", "rsi_overbought")
     rsi_oversold = get("signals", "rsi_oversold")
@@ -82,7 +82,8 @@ def generate_signal():
     # 2. Ventana de predicción
     X, scaler = prepare_latest_window(df)
 
-    # 3. Cargar modelo
+    # 3. Cargar la versión más reciente del modelo
+    model_path = get_latest_model_path(ticker_symbol)
     logger.info("Cargando modelo LSTM desde %s...", model_path)
     try:
         model = load_model(model_path)
