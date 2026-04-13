@@ -41,7 +41,7 @@ backtesting:
   min_rows: 100           # mínimo de filas para que el backtest sea válido
 
 scheduler:
-  run_time: "09:00"       # hora de ejecución diaria (formato HH:MM)
+  run_time: "15:00"       # hora de ejecución diaria (formato HH:MM)
   timezone: "Europe/Madrid"
 
 database:
