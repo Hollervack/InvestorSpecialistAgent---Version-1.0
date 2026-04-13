@@ -1,0 +1,42 @@
+data:
+  ticker: GOOGL
+  start_date: "2018-01-01"
+  period_live: "6mo"
+  raw_path: data/raw/googl_raw.csv
+  processed_path: data/processed/googl_processed.csv
+
+model:
+  window: 60
+  features:
+    - Close
+    - RSI
+    - BB_upper
+    - BB_lower
+    - MA20
+    - Volume
+  lstm_units:
+    - 64
+    - 32
+  dense_units: 16
+  dropout: 0.2
+  batch_size: 32
+  epochs: 1000
+  early_stopping_patience: 20
+  model_path: src/models/googl_lstm.keras
+  train_split: 0.8
+
+indicators:
+  rsi_period: 14
+  bollinger_period: 20
+  bollinger_std: 2.0
+
+signals:
+  lstm_threshold: 1.5
+  rsi_overbought: 70
+  rsi_oversold: 30
+
+logging:
+  level: INFO
+  file: logs/agent.log
+  format: "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+  date_format: "%Y-%m-%d %H:%M:%S"
