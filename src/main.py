@@ -2,6 +2,7 @@
 Punto de entrada principal del InvestorSpecialistAgent.
 
 Modos de ejecución:
+  train     — descarga datos, calcula indicadores y entrena el modelo LSTM
   signal    — genera la señal del día para un ticker y la envía por Telegram
   backtest  — ejecuta el backtest sobre datos históricos
   history   — muestra las últimas señales guardadas en la base de datos
@@ -9,6 +10,7 @@ Modos de ejecución:
                configurada en settings.yaml
 
 Ejemplos:
+  python -m src.main train --ticker GOOGL
   python -m src.main signal --ticker AAPL
   python -m src.main backtest --ticker MSFT --start 2023-01-01
   python -m src.main history --ticker GOOGL --limit 10
@@ -46,6 +48,48 @@ def _resolve_paths(ticker: str) -> None:
 
 
 # ── modos ──────────────────────────────────────────────────────────────────────
+
+def cmd_train(args: argparse.Namespace) -> None:
+    """Descarga datos, calcula indicadores y entrena el modelo LSTM."""
+    import os
+    ticker = _resolve_ticker(args.ticker)
+    _resolve_paths(ticker)
+
+    from src.utils import config as cfg_module
+    cfg_module.load_config()["data"]["ticker"] = ticker
+
+    logger.info("=== MODO TRAIN | ticker=%s ===", ticker)
+
+    from src.data.fetch_data import download_googl_data
+    from src.features.indicators import calculate_all_indicators
+    from src.models.lstm_model import prepare_data, build_model, train_model
+    from src.utils.config import get
+
+    raw_path       = get("data", "raw_path")
+    processed_path = get("data", "processed_path")
+    os.makedirs(os.path.dirname(raw_path),       exist_ok=True)
+    os.makedirs(os.path.dirname(processed_path), exist_ok=True)
+    os.makedirs("src/models",                    exist_ok=True)
+
+    # 1. Descarga
+    df = download_googl_data()
+
+    # 2. Indicadores
+    df = calculate_all_indicators(df)
+    df.to_csv(processed_path)
+    logger.info("Datos procesados guardados en %s", processed_path)
+
+    # 3. Preparar ventanas LSTM
+    X_train, X_test, y_train, y_test, scaler, _ = prepare_data(processed_path)
+
+    # 4. Construir y entrenar
+    model = build_model((X_train.shape[1], X_train.shape[2]))
+    history, saved_path = train_model(
+        model, X_train, y_train, X_test, y_test, ticker=ticker
+    )
+
+    print(f"\nModelo entrenado y guardado en: {saved_path}\n")
+
 
 def cmd_signal(args: argparse.Namespace) -> None:
     ticker = _resolve_ticker(args.ticker)
@@ -159,6 +203,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    # train
+    p_train = sub.add_parser("train", help="Descarga datos y entrena el modelo LSTM")
+    p_train.add_argument("--ticker", default=None, help="Símbolo del activo (ej. GOOGL)")
+
     # signal
     p_signal = sub.add_parser("signal", help="Genera la señal del día")
     p_signal.add_argument("--ticker", default=None, help="Símbolo del activo (ej. AAPL)")
@@ -187,6 +235,7 @@ def main() -> None:
     args   = parser.parse_args()
 
     dispatch = {
+        "train":    cmd_train,
         "signal":   cmd_signal,
         "backtest": cmd_backtest,
         "history":  cmd_history,
