@@ -76,7 +76,8 @@ indicators:
   zigzag_threshold: 0.05   # movimiento mínimo (5 %) para confirmar un swing
 
 signals:
-  lstm_threshold: 0.60   # probabilidad mínima de subida para señal COMPRA/VENDE
+  lstm_threshold: 0.60   # umbral base: prob ≥ 0.60 → COMPRA, ≤ 0.40 → VENDE
+  strong_threshold: 0.70 # umbral fuerte: prob ≥ 0.70 → COMPRA FUERTE, ≤ 0.30 → VENDE FUERTE
   rsi_overbought: 70
   rsi_oversold: 30
 

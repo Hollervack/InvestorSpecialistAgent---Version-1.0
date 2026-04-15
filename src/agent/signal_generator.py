@@ -71,12 +71,13 @@ def generate_signal():
     El modelo LSTM devuelve una probabilidad de subida (0-1).
     Retorna (signal, prob_up, current_price).
     """
-    ticker_symbol  = get("data", "ticker")
-    lstm_threshold = get("signals", "lstm_threshold")
-    rsi_overbought = get("signals", "rsi_overbought")
-    rsi_oversold   = get("signals", "rsi_oversold")
-    target_horizon = get("model", "target_horizon")
-    target_min_pct = get("model", "target_min_pct")
+    ticker_symbol    = get("data", "ticker")
+    lstm_threshold   = get("signals", "lstm_threshold")
+    strong_threshold = get("signals", "strong_threshold")
+    rsi_overbought   = get("signals", "rsi_overbought")
+    rsi_oversold     = get("signals", "rsi_oversold")
+    target_horizon   = get("model", "target_horizon")
+    target_min_pct   = get("model", "target_min_pct")
 
     # 1. Datos frescos
     df = get_fresh_data()
@@ -114,13 +115,21 @@ def generate_signal():
         current_price, target_min_pct * 100, target_horizon, prob_up * 100, rsi,
     )
 
-    # 5. Lógica de señal combinada (LSTM + RSI + Bollinger)
-    if prob_up >= lstm_threshold and rsi < rsi_overbought:
+    # 5. Lógica de señal con 5 niveles de confianza (LSTM + RSI + Bollinger)
+    prob_down = 1 - prob_up
+
+    if prob_up >= strong_threshold and rsi < rsi_overbought:
+        signal = "COMPRA_FUERTE"
+        reason = f"Alta convicción alcista ({prob_up:.0%}) — RSI no sobrecomprado"
+    elif prob_up >= lstm_threshold and rsi < rsi_overbought:
         signal = "COMPRA"
-        reason = f"LSTM estima {prob_up:.0%} de probabilidad de subida y RSI no sobrecomprado"
-    elif prob_up <= (1 - lstm_threshold) and rsi > rsi_oversold:
+        reason = f"Probabilidad de subida {prob_up:.0%} — RSI no sobrecomprado"
+    elif prob_down >= strong_threshold and rsi > rsi_oversold:
+        signal = "VENDE_FUERTE"
+        reason = f"Alta convicción bajista ({prob_down:.0%}) — RSI no sobrevendido"
+    elif prob_down >= lstm_threshold and rsi > rsi_oversold:
         signal = "VENDE"
-        reason = f"LSTM estima {prob_up:.0%} de probabilidad de subida y RSI no sobrevendido"
+        reason = f"Probabilidad de bajada {prob_down:.0%} — RSI no sobrevendido"
     elif current_price <= bb_lower:
         signal = "COMPRA"
         reason = "Precio en banda inferior de Bollinger"
@@ -129,18 +138,29 @@ def generate_signal():
         reason = "Precio en banda superior de Bollinger"
     else:
         signal = "ESPERA"
-        reason = "No hay señal clara"
+        reason = "Convicción insuficiente para operar"
 
-    logger.info("Señal generada: %s | Razón: %s", signal, reason)
+    logger.info("Señal generada: %s | prob_up=%.1f%% | RSI=%.1f", signal, prob_up * 100, rsi)
 
-    signal_icons = {"COMPRA": "🟢", "VENDE": "🔴", "ESPERA": "🟡"}
+    signal_icons = {
+        "COMPRA_FUERTE": "🟢🟢",
+        "COMPRA":        "🟢",
+        "ESPERA":        "🟡",
+        "VENDE":         "🔴",
+        "VENDE_FUERTE":  "🔴🔴",
+    }
     signal_display = f"{signal_icons.get(signal, '')} {signal}"
 
+    # Barra de confianza visual (10 bloques)
+    filled = round(prob_up * 10)
+    confidence_bar = "█" * filled + "░" * (10 - filled)
+
     message = (
-        f"<b>📊 {ticker_symbol} - Señal del día</b>\n\n"
+        f"<b>📊 {ticker_symbol} — Señal del día</b>\n\n"
         f"💰 Precio actual:           <b>${current_price:.2f}</b>\n"
         f"📈 Prob. +{target_min_pct:.0%} en {target_horizon}d: <b>{prob_up:.0%}</b>\n"
-        f"📊 RSI:                     <b>{rsi:.1f}</b>\n\n"
+        f"📊 RSI:                     <b>{rsi:.1f}</b>\n"
+        f"📉 Confianza: <code>[{confidence_bar}]</code>\n\n"
         f"🎯 Señal: <b>{signal_display}</b>\n"
         f"📝 {reason}"
     )
