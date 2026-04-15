@@ -8,16 +8,34 @@ data:
 model:
   window: 60
   features:
+    # ── Precio y volumen ──────────────────────────────────────────────────
     - Close
+    - Volume
+    # ── Indicadores técnicos clásicos ────────────────────────────────────
     - RSI
     - BB_upper
     - BB_lower
     - MA20
-    - Volume
+    # ── Elliott Wave: ZigZag ─────────────────────────────────────────────
+    - zz_trend          # dirección del ZigZag (+1 alcista / -1 bajista)
+    - zz_swing_pct      # progreso del swing actual respecto al swing previo
+    # ── Elliott Wave: Fibonacci ───────────────────────────────────────────
+    - fib_dist_236      # distancia normalizada al nivel 23.6 %
+    - fib_dist_382      # distancia normalizada al nivel 38.2 %
+    - fib_dist_500      # distancia normalizada al nivel 50.0 %
+    - fib_dist_618      # distancia normalizada al nivel 61.8 % (ratio áureo)
+    - fib_dist_786      # distancia normalizada al nivel 78.6 %
+    - fib_nearest       # ratio del nivel Fibonacci más cercano al precio
+    # ── Elliott Wave: posición de onda ────────────────────────────────────
+    - wave_num          # número de onda estimado (normalizado 0-1)
+    - wave_maturity     # madurez de la onda actual (0 = inicio, 1 = fin)
+    - wave3_candidate   # 1.0 si la onda tiene proporciones de Onda 3
+    - correction_depth  # profundidad del retroceso actual (ratio 0-1)
+    - impulse_strength  # fortaleza relativa del impulso (0-1)
   lstm_units:
+    - 128
     - 64
-    - 32
-  dense_units: 16
+  dense_units: 32
   dropout: 0.2
   batch_size: 32
   epochs: 1000
@@ -29,6 +47,7 @@ indicators:
   rsi_period: 14
   bollinger_period: 20
   bollinger_std: 2.0
+  zigzag_threshold: 0.05   # movimiento mínimo (5 %) para confirmar un swing
 
 signals:
   lstm_threshold: 1.5
@@ -37,11 +56,11 @@ signals:
 
 backtesting:
   start_date: "2022-01-01"
-  end_date: null          # null = today
-  min_rows: 100           # mínimo de filas para que el backtest sea válido
+  end_date: null
+  min_rows: 100
 
 scheduler:
-  run_time: "15:00"       # hora de ejecución diaria (formato HH:MM)
+  run_time: "15:00"
   timezone: "Europe/Madrid"
 
 database:
