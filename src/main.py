@@ -222,6 +222,48 @@ def cmd_walkforward(args: argparse.Namespace) -> None:
     print(f"{'=' * w}\n")
 
 
+def cmd_shap(args: argparse.Namespace) -> None:
+    """Análisis SHAP de importancia de features sobre el modelo XGBoost."""
+    import os
+    ticker = _resolve_ticker(args.ticker)
+    _resolve_paths(ticker)
+
+    from src.utils import config as cfg_module
+    cfg_module.load_config()["data"]["ticker"] = ticker
+
+    logger.info("=== MODO SHAP | ticker=%s ===", ticker)
+
+    from src.utils.config import get
+    processed_path = get("data", "processed_path")
+
+    if not os.path.exists(processed_path):
+        print("ERROR: CSV procesado no encontrado. Ejecuta primero:\n"
+              f"  python -m src.main train --ticker {ticker}")
+        return
+
+    from src.analysis.shap_analysis import run_shap_analysis
+    print(f"\nCalculando SHAP values para {ticker}...\n")
+
+    result = run_shap_analysis(
+        filepath=processed_path,
+        ticker=ticker,
+        max_display=args.top,
+    )
+
+    fi = result["feature_importance"]
+    w  = 57
+    print(f"\n{'=' * w}")
+    print(f"  SHAP Feature Importance — {result['ticker']}  ({result['n_samples']} muestras test)")
+    print(f"{'=' * w}")
+    print(f"  {'#':>3}  {'Feature':<22}  {'|SHAP| medio':>12}  {'% total':>7}")
+    print(f"  {'-'*3}  {'-'*22}  {'-'*12}  {'-'*7}")
+    for _, row in fi.head(args.top).iterrows():
+        bar = "█" * int(row["pct"] / 2)
+        print(f"  {int(row['rank']):>3}  {row['feature']:<22}  {row['importance']:>12.5f}  {row['pct']:>6.1f}%  {bar}")
+    print(f"{'=' * w}")
+    print(f"\nPlot guardado en: {result['plot_path']}\n")
+
+
 def cmd_schedule(args: argparse.Namespace) -> None:
     import schedule
     import time
@@ -292,6 +334,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_wf.add_argument("--step",      default="quarterly", help="Paso: monthly (21d), quarterly (63d), weekly (5d) o número de días")
     p_wf.add_argument("--min-train", default=500, type=int, dest="min_train", help="Mínimo de barras de entrenamiento inicial (default: 500)")
 
+    # shap
+    p_shap = sub.add_parser("shap", help="Análisis SHAP de importancia de features (XGBoost)")
+    p_shap.add_argument("--ticker", default=None,  help="Símbolo del activo")
+    p_shap.add_argument("--top",    default=20, type=int, help="Número de features a mostrar (default: 20)")
+
     return parser
 
 
@@ -306,6 +353,7 @@ def main() -> None:
         "history":     cmd_history,
         "schedule":    cmd_schedule,
         "walkforward": cmd_walkforward,
+        "shap":        cmd_shap,
     }
     dispatch[args.command](args)
 
