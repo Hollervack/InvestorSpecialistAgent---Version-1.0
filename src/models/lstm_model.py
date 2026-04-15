@@ -75,10 +75,13 @@ def prepare_data(filepath: str = None, window: int = None):
     scaler = MinMaxScaler()
     data_scaled = scaler.fit_transform(data)
 
+    close_col = features.index("Close")
+
     X, y = [], []
     for i in range(window, len(data_scaled)):
         X.append(data_scaled[i - window:i])
-        y.append(data_scaled[i, 0])
+        # 1.0 si el Close de mañana > Close de hoy, 0.0 si baja
+        y.append(1.0 if data[i, close_col] > data[i - 1, close_col] else 0.0)
 
     X = np.array(X)
     y = np.array(y)
@@ -87,9 +90,10 @@ def prepare_data(filepath: str = None, window: int = None):
     X_train, X_test = X[:split], X[split:]
     y_train, y_test = y[:split], y[split:]
 
+    pct_up = 100 * y.mean()
     logger.info(
-        "Datos preparados | features=%s | train=%s | test=%s",
-        features, X_train.shape, X_test.shape,
+        "Datos preparados | features=%d | ventana=%d | train=%s | test=%s | días-subida=%.1f%%",
+        len(features), window, X_train.shape, X_test.shape, pct_up,
     )
     return X_train, X_test, y_train, y_test, scaler, features
 
@@ -106,10 +110,10 @@ def build_model(input_shape: tuple) -> Sequential:
         LSTM(lstm_units[1], return_sequences=False),
         Dropout(dropout),
         Dense(dense_units, activation="relu"),
-        Dense(1),
+        Dense(1, activation="sigmoid"),  # probabilidad de subida (0-1)
     ])
-    model.compile(optimizer="adam", loss="mse")
-    logger.info("Modelo LSTM construido | input_shape=%s", input_shape)
+    model.compile(optimizer="adam", loss="binary_crossentropy", metrics=["accuracy"])
+    logger.info("Modelo LSTM construido | input_shape=%s | task=clasificación binaria", input_shape)
     return model
 
 
@@ -152,34 +156,36 @@ def train_model(model, X_train, y_train, X_test, y_test,
     return history, save_path
 
 
-def evaluate_model(model, X_test, y_test, scaler,
+def evaluate_model(model, X_test, y_test, scaler=None,
                    ticker: str = None, n_features: int = None):
-    """Evalúa el modelo y guarda una gráfica de predicciones vs realidad."""
+    """
+    Evalúa el modelo de clasificación binaria sobre el conjunto de test.
+    Muestra accuracy, precisión direccional y guarda una gráfica.
+    """
     import matplotlib.pyplot as plt
 
     ticker = (ticker or get("data", "ticker")).upper()
-    n_features = n_features or len(get("model", "features"))
-    predictions = model.predict(X_test)
+    probs = model.predict(X_test, verbose=0).flatten()
+    preds = (probs >= 0.5).astype(float)
+    accuracy = float((preds == y_test).mean())
 
-    pred_full = np.zeros((len(predictions), n_features))
-    pred_full[:, 0] = predictions[:, 0]
-    predictions_real = scaler.inverse_transform(pred_full)[:, 0]
+    logger.info(
+        "Evaluación | ticker=%s | accuracy=%.2f%% | muestras=%d",
+        ticker, accuracy * 100, len(y_test),
+    )
 
-    real_full = np.zeros((len(y_test), n_features))
-    real_full[:, 0] = y_test
-    real_prices = scaler.inverse_transform(real_full)[:, 0]
-
-    plt.figure(figsize=(14, 6))
-    plt.plot(real_prices, label="Precio real", color="blue")
-    plt.plot(predictions_real, label="Predicción LSTM", color="red", linestyle="--")
-    plt.title(f"{ticker} - Precio Real vs Predicción LSTM")
+    plt.figure(figsize=(14, 5))
+    plt.plot(y_test, label="Dirección real (1=sube, 0=baja)", alpha=0.6, color="blue")
+    plt.plot(probs, label="Prob. subida (LSTM)", color="red", linestyle="--", alpha=0.8)
+    plt.axhline(0.5, color="gray", linestyle=":", linewidth=0.8)
+    plt.title(f"{ticker} - Clasificación direccional | accuracy={accuracy:.1%}")
     plt.legend()
     plt.grid(True)
 
     output_path = f"data/processed/{ticker}_lstm_predictions.png"
     plt.savefig(output_path)
-    plt.show()
-    logger.info("Evaluación completada. Gráfica guardada en %s", output_path)
+    plt.close()
+    logger.info("Gráfica guardada en %s", output_path)
 
 
 if __name__ == "__main__":

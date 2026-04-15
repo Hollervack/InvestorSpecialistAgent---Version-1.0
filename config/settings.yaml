@@ -50,7 +50,7 @@ indicators:
   zigzag_threshold: 0.05   # movimiento mínimo (5 %) para confirmar un swing
 
 signals:
-  lstm_threshold: 1.5
+  lstm_threshold: 0.60   # probabilidad mínima de subida para señal COMPRA/VENDE
   rsi_overbought: 70
   rsi_oversold: 30
 

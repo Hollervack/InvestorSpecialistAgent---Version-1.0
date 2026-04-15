@@ -68,19 +68,19 @@ def prepare_latest_window(df, window: int = None):
 def generate_signal():
     """
     Genera la señal de inversión para el siguiente día.
-    Retorna (signal, predicted_price, current_price).
+    El modelo LSTM devuelve una probabilidad de subida (0-1).
+    Retorna (signal, prob_up, current_price).
     """
     ticker_symbol = get("data", "ticker")
-    lstm_threshold = get("signals", "lstm_threshold")
+    lstm_threshold = get("signals", "lstm_threshold")  # ej. 0.60
     rsi_overbought = get("signals", "rsi_overbought")
     rsi_oversold = get("signals", "rsi_oversold")
-    n_features = len(get("model", "features"))
 
     # 1. Datos frescos
     df = get_fresh_data()
 
     # 2. Ventana de predicción
-    X, scaler = prepare_latest_window(df)
+    X, _ = prepare_latest_window(df)
 
     # 3. Cargar la versión más reciente del modelo
     model_path = get_latest_model_path(ticker_symbol)
@@ -91,31 +91,26 @@ def generate_signal():
         logger.error("No se pudo cargar el modelo desde %s: %s", model_path, e)
         raise
 
-    # 4. Predicción
-    prediction_scaled = model.predict(X, verbose=0)
-    pred_full = np.zeros((1, n_features))
-    pred_full[:, 0] = prediction_scaled[:, 0]
-    predicted_price = scaler.inverse_transform(pred_full)[0, 0]
+    # 4. Predicción — probabilidad de que el precio suba mañana
+    prob_up = float(model.predict(X, verbose=0)[0, 0])
 
     current_price = df["Close"].iloc[-1]
     rsi = df["RSI"].iloc[-1]
     bb_upper = df["BB_upper"].iloc[-1]
     bb_lower = df["BB_lower"].iloc[-1]
 
-    price_change = ((predicted_price - current_price) / current_price) * 100
-
     logger.info(
-        "Precio actual=%.2f | Predicho=%.2f | Cambio=%.2f%% | RSI=%.1f",
-        current_price, predicted_price, price_change, rsi,
+        "Precio actual=%.2f | Prob. subida=%.1f%% | RSI=%.1f",
+        current_price, prob_up * 100, rsi,
     )
 
     # 5. Lógica de señal combinada (LSTM + RSI + Bollinger)
-    if price_change > lstm_threshold and rsi < rsi_overbought:
+    if prob_up >= lstm_threshold and rsi < rsi_overbought:
         signal = "COMPRA"
-        reason = "LSTM predice subida y RSI no sobrecomprado"
-    elif price_change < -lstm_threshold and rsi > rsi_oversold:
+        reason = f"LSTM estima {prob_up:.0%} de probabilidad de subida y RSI no sobrecomprado"
+    elif prob_up <= (1 - lstm_threshold) and rsi > rsi_oversold:
         signal = "VENDE"
-        reason = "LSTM predice bajada y RSI no sobrevendido"
+        reason = f"LSTM estima {prob_up:.0%} de probabilidad de subida y RSI no sobrevendido"
     elif current_price <= bb_lower:
         signal = "COMPRA"
         reason = "Precio en banda inferior de Bollinger"
@@ -133,16 +128,15 @@ def generate_signal():
 
     message = (
         f"<b>📊 {ticker_symbol} - Señal del día</b>\n\n"
-        f"💰 Precio actual:   <b>${current_price:.2f}</b>\n"
-        f"🔮 Precio predicho: <b>${predicted_price:.2f}</b>\n"
-        f"📈 Cambio esperado: <b>{price_change:+.2f}%</b>\n"
-        f"📊 RSI:             <b>{rsi:.1f}</b>\n\n"
+        f"💰 Precio actual:  <b>${current_price:.2f}</b>\n"
+        f"📈 Prob. subida:   <b>{prob_up:.0%}</b>\n"
+        f"📊 RSI:            <b>{rsi:.1f}</b>\n\n"
         f"🎯 Señal: <b>{signal_display}</b>\n"
         f"📝 {reason}"
     )
     send_telegram_message(message)
 
-    return signal, predicted_price, current_price
+    return signal, prob_up, current_price
 
 
 if __name__ == "__main__":
