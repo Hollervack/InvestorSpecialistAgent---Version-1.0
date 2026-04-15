@@ -61,13 +61,23 @@ def calculate_bollinger_bands(df: pd.DataFrame, period: int = None) -> pd.DataFr
 
 def calculate_all_indicators(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Aplica todos los indicadores al DataFrame y elimina filas con NaN.
+    Aplica todos los indicadores técnicos al DataFrame:
+      - RSI
+      - Bandas de Bollinger (MA20, BB_upper, BB_lower)
+      - Elliott Wave features (ZigZag, Fibonacci, posición de onda)
+
+    Elimina las filas con NaN al final (generadas por los períodos iniciales
+    de los indicadores rolling y por las primeras barras del ZigZag).
     """
     if df is None or df.empty:
         raise ValueError("El DataFrame de entrada está vacío o es None.")
 
+    from src.features.elliott_waves import calculate_elliott_features
+
     df = calculate_rsi(df)
     df = calculate_bollinger_bands(df)
+    df = calculate_elliott_features(df)
+
     before = len(df)
     df = df.dropna()
     dropped = before - len(df)
