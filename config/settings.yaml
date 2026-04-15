@@ -32,6 +32,12 @@ model:
     - wave3_candidate   # 1.0 si la onda tiene proporciones de Onda 3
     - correction_depth  # profundidad del retroceso actual (ratio 0-1)
     - impulse_strength  # fortaleza relativa del impulso (0-1)
+    # ── Contexto de mercado (SPX + VIX) ──────────────────────────────────
+    - spx_ret_1d       # retorno diario del S&P 500
+    - spx_ret_5d       # retorno semanal del S&P 500
+    - vix              # nivel del VIX (índice de volatilidad/miedo)
+    - vix_ret_1d       # cambio diario del VIX
+    - googl_vs_spx     # fuerza relativa GOOGL vs S&P 500 (1 día)
   lstm_units:
     - 128
     - 64
