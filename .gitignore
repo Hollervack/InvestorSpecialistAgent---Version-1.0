@@ -216,6 +216,12 @@ __marimo__/
 data/raw/
 data/processed/
 
+# Base de datos de señales (generada en tiempo de ejecución)
+data/signals.db
+data/signals.db-journal
+data/signals.db-shm
+data/signals.db-wal
+
 # Modelos entrenados (binarios grandes)
 src/models/*.keras
 
