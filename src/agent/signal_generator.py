@@ -84,7 +84,7 @@ def generate_signal():
     # 2. Ventana de predicción
     X, _ = prepare_latest_window(df)
 
-    # 3. Cargar la versión más reciente del modelo
+    # 3. Cargar modelos (LSTM + XGBoost para ensemble)
     model_path = get_latest_model_path(ticker_symbol)
     logger.info("Cargando modelo LSTM desde %s...", model_path)
     try:
@@ -93,8 +93,16 @@ def generate_signal():
         logger.error("No se pudo cargar el modelo desde %s: %s", model_path, e)
         raise
 
-    # 4. Predicción — probabilidad de que el precio suba mañana
-    prob_up = float(model.predict(X, verbose=0)[0, 0])
+    # 4. Predicción — ensemble LSTM + XGBoost si está disponible, si no solo LSTM
+    try:
+        from src.models.xgboost_model import load_xgboost
+        from src.models.ensemble import ensemble_predict
+        xgb_model = load_xgboost(ticker_symbol)
+        prob_up = ensemble_predict(model, xgb_model, X)
+        logger.info("Predicción: ensemble LSTM + XGBoost")
+    except FileNotFoundError:
+        prob_up = float(model.predict(X, verbose=0)[0, 0])
+        logger.info("Predicción: solo LSTM (XGBoost no disponible aún)")
 
     current_price = df["Close"].iloc[-1]
     rsi = df["RSI"].iloc[-1]

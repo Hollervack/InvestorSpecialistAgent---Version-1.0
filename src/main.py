@@ -82,13 +82,17 @@ def cmd_train(args: argparse.Namespace) -> None:
     # 3. Preparar ventanas LSTM
     X_train, X_test, y_train, y_test, scaler, _ = prepare_data(processed_path)
 
-    # 4. Construir y entrenar
+    # 4. Entrenar LSTM
     model = build_model((X_train.shape[1], X_train.shape[2]))
     history, saved_path = train_model(
         model, X_train, y_train, X_test, y_test, ticker=ticker
     )
+    print(f"\nLSTM guardado en:    {saved_path}")
 
-    print(f"\nModelo entrenado y guardado en: {saved_path}\n")
+    # 5. Entrenar XGBoost (ensemble)
+    from src.models.xgboost_model import train_xgboost
+    _, xgb_path = train_xgboost(X_train, y_train, X_test, y_test, ticker=ticker)
+    print(f"XGBoost guardado en: {xgb_path}\n")
 
 
 def cmd_signal(args: argparse.Namespace) -> None:

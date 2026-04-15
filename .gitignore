@@ -224,6 +224,7 @@ data/signals.db-wal
 
 # Modelos entrenados (binarios grandes)
 src/models/*.keras
+src/models/*.pkl
 
 # Logs
 *.log
