@@ -166,6 +166,58 @@ def cmd_history(args: argparse.Namespace) -> None:
     print()
 
 
+def cmd_walkforward(args: argparse.Namespace) -> None:
+    """Walk-forward validation del modelo LSTM."""
+    import os
+    ticker = _resolve_ticker(args.ticker)
+    _resolve_paths(ticker)
+
+    from src.utils import config as cfg_module
+    cfg_module.load_config()["data"]["ticker"] = ticker
+
+    logger.info("=== MODO WALKFORWARD | ticker=%s ===", ticker)
+
+    from src.utils.config import get
+    processed_path = get("data", "processed_path")
+
+    # Si no existe el CSV procesado, generarlo automáticamente
+    if not os.path.exists(processed_path):
+        logger.info("CSV procesado no encontrado — descargando y calculando indicadores...")
+        from src.data.fetch_data import download_googl_data
+        from src.features.indicators import calculate_all_indicators
+        raw_path = get("data", "raw_path")
+        os.makedirs(os.path.dirname(raw_path),       exist_ok=True)
+        os.makedirs(os.path.dirname(processed_path), exist_ok=True)
+        df = download_googl_data()
+        df = calculate_all_indicators(df)
+        df.to_csv(processed_path)
+
+    step_map = {"monthly": 21, "quarterly": 63, "weekly": 5}
+    try:
+        step_days = int(args.step)
+    except (TypeError, ValueError):
+        step_days = step_map.get(args.step, 63)
+
+    from src.models.walkforward import run_walkforward
+    print(f"\nEjecutando walk-forward para {ticker} (paso={step_days}d)...\n")
+
+    summary = run_walkforward(
+        filepath=processed_path,
+        step_days=step_days,
+        min_train_days=args.min_train,
+    )
+
+    w = 58
+    print(f"\n{'=' * w}")
+    print(f"  WALK-FORWARD  {summary['ticker']}  |  {summary['n_iterations']} iteraciones")
+    print(f"{'=' * w}")
+    print(f"  Accuracy media     : {summary['accuracy_mean']:.1%} ± {summary['accuracy_std']:.1%}")
+    print(f"  Accuracy máxima    : {summary['accuracy_max']:.1%}  —  {summary['best_period']}")
+    print(f"  Accuracy mínima    : {summary['accuracy_min']:.1%}  —  {summary['worst_period']}")
+    print(f"  Periodos > 50 %    : {summary['above_50_pct']:.1f}%")
+    print(f"{'=' * w}\n")
+
+
 def cmd_schedule(args: argparse.Namespace) -> None:
     import schedule
     import time
@@ -230,6 +282,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_sched = sub.add_parser("schedule", help="Ejecuta la señal diariamente de forma automática")
     p_sched.add_argument("--ticker", default=None, help="Símbolo del activo")
 
+    # walkforward
+    p_wf = sub.add_parser("walkforward", help="Walk-forward validation del modelo LSTM")
+    p_wf.add_argument("--ticker",    default=None,        help="Símbolo del activo")
+    p_wf.add_argument("--step",      default="quarterly", help="Paso: monthly (21d), quarterly (63d), weekly (5d) o número de días")
+    p_wf.add_argument("--min-train", default=500, type=int, dest="min_train", help="Mínimo de barras de entrenamiento inicial (default: 500)")
+
     return parser
 
 
@@ -238,11 +296,12 @@ def main() -> None:
     args   = parser.parse_args()
 
     dispatch = {
-        "train":    cmd_train,
-        "signal":   cmd_signal,
-        "backtest": cmd_backtest,
-        "history":  cmd_history,
-        "schedule": cmd_schedule,
+        "train":       cmd_train,
+        "signal":      cmd_signal,
+        "backtest":    cmd_backtest,
+        "history":     cmd_history,
+        "schedule":    cmd_schedule,
+        "walkforward": cmd_walkforward,
     }
     dispatch[args.command](args)
 
