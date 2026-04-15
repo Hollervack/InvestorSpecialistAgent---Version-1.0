@@ -71,10 +71,12 @@ def generate_signal():
     El modelo LSTM devuelve una probabilidad de subida (0-1).
     Retorna (signal, prob_up, current_price).
     """
-    ticker_symbol = get("data", "ticker")
-    lstm_threshold = get("signals", "lstm_threshold")  # ej. 0.60
+    ticker_symbol  = get("data", "ticker")
+    lstm_threshold = get("signals", "lstm_threshold")
     rsi_overbought = get("signals", "rsi_overbought")
-    rsi_oversold = get("signals", "rsi_oversold")
+    rsi_oversold   = get("signals", "rsi_oversold")
+    target_horizon = get("model", "target_horizon")
+    target_min_pct = get("model", "target_min_pct")
 
     # 1. Datos frescos
     df = get_fresh_data()
@@ -100,8 +102,8 @@ def generate_signal():
     bb_lower = df["BB_lower"].iloc[-1]
 
     logger.info(
-        "Precio actual=%.2f | Prob. subida=%.1f%% | RSI=%.1f",
-        current_price, prob_up * 100, rsi,
+        "Precio actual=%.2f | Prob. +%.0f%% en %dd = %.1f%% | RSI=%.1f",
+        current_price, target_min_pct * 100, target_horizon, prob_up * 100, rsi,
     )
 
     # 5. Lógica de señal combinada (LSTM + RSI + Bollinger)
@@ -128,9 +130,9 @@ def generate_signal():
 
     message = (
         f"<b>📊 {ticker_symbol} - Señal del día</b>\n\n"
-        f"💰 Precio actual:  <b>${current_price:.2f}</b>\n"
-        f"📈 Prob. subida:   <b>{prob_up:.0%}</b>\n"
-        f"📊 RSI:            <b>{rsi:.1f}</b>\n\n"
+        f"💰 Precio actual:           <b>${current_price:.2f}</b>\n"
+        f"📈 Prob. +{target_min_pct:.0%} en {target_horizon}d: <b>{prob_up:.0%}</b>\n"
+        f"📊 RSI:                     <b>{rsi:.1f}</b>\n\n"
         f"🎯 Señal: <b>{signal_display}</b>\n"
         f"📝 {reason}"
     )

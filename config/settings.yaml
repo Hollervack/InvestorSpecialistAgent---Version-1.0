@@ -42,6 +42,8 @@ model:
   early_stopping_patience: 20
   model_path: src/models/{ticker}_lstm.keras
   train_split: 0.8
+  target_horizon: 3      # días hacia adelante para el target de predicción
+  target_min_pct: 0.01   # movimiento mínimo (1 %) para etiquetar como subida
 
 indicators:
   rsi_period: 14

@@ -57,12 +57,17 @@ def list_model_versions(ticker: str) -> list[str]:
 def prepare_data(filepath: str = None, window: int = None):
     """
     Prepara los datos para el LSTM.
-    window = cuántos días anteriores usa para predecir el siguiente.
+
+    Target: ¿subirá el precio ≥ target_min_pct% en target_horizon días?
+    Usar un horizonte de 3 días y un mínimo del 1 % filtra gran parte del
+    ruido aleatorio del mercado intradía y day-to-day.
     """
-    filepath = filepath or get("data", "processed_path")
-    window = window or get("model", "window")
-    features = get("model", "features")
-    train_split = get("model", "train_split")
+    filepath       = filepath or get("data", "processed_path")
+    window         = window   or get("model", "window")
+    features       = get("model", "features")
+    train_split    = get("model", "train_split")
+    target_horizon = get("model", "target_horizon")
+    target_min_pct = get("model", "target_min_pct")
 
     logger.info("Cargando datos desde %s", filepath)
     df = pd.read_csv(filepath, index_col="Date", parse_dates=True)
@@ -78,10 +83,11 @@ def prepare_data(filepath: str = None, window: int = None):
     close_col = features.index("Close")
 
     X, y = [], []
-    for i in range(window, len(data_scaled)):
+    # Dejamos target_horizon barras al final sin etiqueta (futuro desconocido)
+    for i in range(window, len(data_scaled) - target_horizon):
         X.append(data_scaled[i - window:i])
-        # 1.0 si el Close de mañana > Close de hoy, 0.0 si baja
-        y.append(1.0 if data[i, close_col] > data[i - 1, close_col] else 0.0)
+        future_ret = (data[i + target_horizon, close_col] - data[i, close_col]) / data[i, close_col]
+        y.append(1.0 if future_ret >= target_min_pct else 0.0)
 
     X = np.array(X)
     y = np.array(y)
@@ -92,8 +98,10 @@ def prepare_data(filepath: str = None, window: int = None):
 
     pct_up = 100 * y.mean()
     logger.info(
-        "Datos preparados | features=%d | ventana=%d | train=%s | test=%s | días-subida=%.1f%%",
-        len(features), window, X_train.shape, X_test.shape, pct_up,
+        "Datos preparados | features=%d | ventana=%d | horizonte=%dd | min_pct=%.0f%% "
+        "| train=%s | test=%s | etiquetas-subida=%.1f%%",
+        len(features), window, target_horizon, target_min_pct * 100,
+        X_train.shape, X_test.shape, pct_up,
     )
     return X_train, X_test, y_train, y_test, scaler, features
 

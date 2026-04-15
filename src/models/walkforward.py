@@ -60,6 +60,9 @@ def run_walkforward(
     if missing:
         raise ValueError(f"Columnas faltantes en el CSV: {missing}")
 
+    target_horizon = get("model", "target_horizon")
+    target_min_pct = get("model", "target_min_pct")
+
     data      = df[features].values
     dates     = df.index
     n         = len(data)
@@ -87,15 +90,17 @@ def run_walkforward(
 
         # ── Secuencias de entrenamiento ───────────────────────────────────────
         X_tr, y_tr = [], []
-        for i in range(window, train_end):
+        for i in range(window, train_end - target_horizon):
             X_tr.append(all_scaled[i - window:i])
-            y_tr.append(1.0 if data[i, close_col] > data[i - 1, close_col] else 0.0)
+            future_ret = (data[i + target_horizon, close_col] - data[i, close_col]) / data[i, close_col]
+            y_tr.append(1.0 if future_ret >= target_min_pct else 0.0)
 
         # ── Secuencias de test ────────────────────────────────────────────────
         X_te, y_te = [], []
-        for i in range(train_end, test_end):
+        for i in range(train_end, test_end - target_horizon):
             X_te.append(all_scaled[i - window:i])
-            y_te.append(1.0 if data[i, close_col] > data[i - 1, close_col] else 0.0)
+            future_ret = (data[i + target_horizon, close_col] - data[i, close_col]) / data[i, close_col]
+            y_te.append(1.0 if future_ret >= target_min_pct else 0.0)
 
         if not X_tr or not X_te:
             train_end += step_days
