@@ -1,7 +1,7 @@
 data:
   ticker: GOOGL
   start_date: "2018-01-01"
-  period_live: "6mo"
+  period_live: "2y"    # 2 años: necesario para MA200 (200 barras) + ventana LSTM (60)
   raw_path: data/raw/{ticker}_raw.csv
   processed_path: data/processed/{ticker}_processed.csv
 
@@ -47,6 +47,12 @@ model:
     - di_plus          # +DI: presión compradora
     - di_minus         # -DI: presión vendedora
     - obv_slope        # cambio OBV 5 días / volumen medio (flujo de dinero)
+    # ── Régimen de mercado ────────────────────────────────────────────────
+    - price_vs_ma200   # distancia normalizada al MA200 (bull/bear indicator)
+    - ma50_vs_ma200    # magnitud del golden/death cross
+    - ma50_slope       # pendiente MA50 a 5 días (momentum de tendencia media)
+    - year_position    # posición en el rango de 52 semanas (0=mínimo, 1=máximo)
+    - realized_vol     # volatilidad realizada 20 días, anualizada
   lstm_units:
     - 128
     - 64
