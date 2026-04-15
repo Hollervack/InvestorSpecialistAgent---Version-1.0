@@ -38,6 +38,15 @@ model:
     - vix              # nivel del VIX (índice de volatilidad/miedo)
     - vix_ret_1d       # cambio diario del VIX
     - googl_vs_spx     # fuerza relativa GOOGL vs S&P 500 (1 día)
+    # ── Momentum y volatilidad ────────────────────────────────────────────
+    - macd             # MACD line: EMA12 − EMA26
+    - macd_signal      # línea de señal: EMA9 del MACD
+    - macd_hist        # histograma: MACD − signal (aceleración del momentum)
+    - atr_pct          # ATR 14 períodos como % del precio (volatilidad real)
+    - adx              # ADX 14 períodos: fuerza de la tendencia (0-100)
+    - di_plus          # +DI: presión compradora
+    - di_minus         # -DI: presión vendedora
+    - obv_slope        # cambio OBV 5 días / volumen medio (flujo de dinero)
   lstm_units:
     - 128
     - 64

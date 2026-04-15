@@ -75,11 +75,13 @@ def calculate_all_indicators(df: pd.DataFrame) -> pd.DataFrame:
 
     from src.features.elliott_waves import calculate_elliott_features
     from src.features.market_context import add_market_context
+    from src.features.momentum import add_momentum_indicators
 
     df = calculate_rsi(df)
     df = calculate_bollinger_bands(df)
     df = calculate_elliott_features(df)
     df = add_market_context(df)
+    df = add_momentum_indicators(df)
 
     before = len(df)
     df = df.dropna()
