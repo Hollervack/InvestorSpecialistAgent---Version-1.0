@@ -151,18 +151,26 @@ def cmd_backtest(args: argparse.Namespace) -> None:
         save_to_db=not args.no_db,
     )
 
-    print("\n" + "=" * 55)
-    print(f"  BACKTEST  {summary['ticker']}  |  {summary['period']}")
-    print("=" * 55)
+    w  = 58
     bd = summary["signals_breakdown"]
-    print(f"  Total señales : {summary['total_signals']}")
-    print(f"    COMPRA  : {bd['COMPRA']}")
-    print(f"    VENDE   : {bd['VENDE']}")
-    print(f"    ESPERA  : {bd['ESPERA']}")
-    print(f"  Tasa de acierto          : {summary['hit_rate_pct']:.1f}%")
-    print(f"  Retorno medio/operación  : {summary['avg_return_pct']:+.2f}%")
-    print(f"  Retorno acumulado sim.   : {summary['total_return_pct']:+.2f}%")
-    print("=" * 55 + "\n")
+    print("\n" + "=" * w)
+    print(f"  BACKTEST  {summary['ticker']}  |  {summary['period']}")
+    print("=" * w)
+    print(f"  Señales totales     : {summary['total_signals']}")
+    print(f"    COMPRA_FUERTE : {bd.get('COMPRA_FUERTE', 0)}")
+    print(f"    COMPRA        : {bd.get('COMPRA', 0)}")
+    print(f"    ESPERA        : {bd.get('ESPERA', 0)}")
+    print(f"    VENDE         : {bd.get('VENDE', 0)}")
+    print(f"    VENDE_FUERTE  : {bd.get('VENDE_FUERTE', 0)}")
+    print(f"  Accionables         : {summary['actionable_signals']}")
+    print("-" * w)
+    print(f"  Hit rate (accion.)  : {summary['hit_rate_pct']:.1f}%")
+    print(f"  Retorno medio/op.   : {summary['avg_return_pct']:+.2f}%")
+    print(f"  Retorno acumulado   : {summary['total_return_pct']:+.2f}%")
+    print(f"  Max drawdown        : {summary['max_drawdown_pct']:.2f}%")
+    print(f"  Sharpe ratio        : {summary['sharpe_ratio']:.3f}")
+    print(f"  Buy & Hold          : {summary['buy_hold_return_pct']:+.2f}%")
+    print("=" * w + "\n")
 
 
 def cmd_history(args: argparse.Namespace) -> None:
@@ -238,6 +246,8 @@ def cmd_walkforward(args: argparse.Namespace) -> None:
     print(f"  Accuracy máxima    : {summary['accuracy_max']:.1%}  —  {summary['best_period']}")
     print(f"  Accuracy mínima    : {summary['accuracy_min']:.1%}  —  {summary['worst_period']}")
     print(f"  Periodos > 50 %    : {summary['above_50_pct']:.1f}%")
+    print(f"  Brier score medio  : {summary['brier_mean']:.4f}")
+    print(f"  Ret. medio/iter.   : {summary['avg_trade_return']:+.2f}%")
     print(f"{'=' * w}\n")
 
 
