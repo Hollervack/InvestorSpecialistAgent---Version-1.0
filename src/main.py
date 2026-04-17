@@ -331,6 +331,48 @@ def cmd_performance(args: argparse.Namespace) -> None:
     print(f"{'=' * w}\n")
 
 
+def cmd_tune(args: argparse.Namespace) -> None:
+    """Búsqueda bayesiana de hiperparámetros con Optuna."""
+    import os
+    ticker = _resolve_ticker(args.ticker)
+    _resolve_paths(ticker)
+    logger.info(
+        "=== MODO TUNE | ticker=%s | trials=%d | modo=%s ===",
+        ticker, args.trials, args.mode,
+    )
+
+    processed_path = get("data", "processed_path")
+    if not os.path.exists(processed_path):
+        print(
+            f"ERROR: CSV procesado no encontrado en '{processed_path}'.\n"
+            f"Ejecuta primero: python -m src.main train --ticker {ticker}"
+        )
+        return
+
+    from src.models.optuna_tuner import run_optuna
+    results = run_optuna(
+        filepath=processed_path,
+        ticker=ticker,
+        n_trials=args.trials,
+        mode=args.mode,
+    )
+
+    w = 57
+    print(f"\n{'=' * w}")
+    print(f"  OPTUNA — Mejores hiperparámetros  |  ticker={ticker}")
+    print(f"{'=' * w}")
+    if "lstm" in results:
+        print(f"  LSTM  val_accuracy : {results['lstm']['best_value']:.2%}")
+        for k, v in results["lstm"]["best_params"].items():
+            print(f"    {k:<22} = {v}")
+    if "xgboost" in results:
+        print(f"  XGBoost accuracy   : {results['xgboost']['best_value']:.2%}")
+        for k, v in results["xgboost"]["best_params"].items():
+            print(f"    {k:<22} = {v}")
+    print(f"{'=' * w}")
+    print("\nParámetros guardados en config/settings.yaml — reentrenar con: python -m src.main train\n")
+
+
 def cmd_schedule(args: argparse.Namespace) -> None:
     import schedule
     import time
@@ -410,6 +452,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_perf = sub.add_parser("performance", help="Muestra el rendimiento histórico de las señales")
     p_perf.add_argument("--ticker", default=None, help="Símbolo del activo")
 
+    # tune
+    p_tune = sub.add_parser("tune", help="Búsqueda bayesiana de hiperparámetros con Optuna")
+    p_tune.add_argument("--ticker",  default=None, help="Símbolo del activo")
+    p_tune.add_argument("--trials",  default=30, type=int, help="Número de trials por modelo (default: 30)")
+    p_tune.add_argument("--mode",    default="both", choices=["lstm", "xgboost", "both"],
+                        help="Qué optimizar: lstm, xgboost o both (default: both)")
+
     return parser
 
 
@@ -426,6 +475,7 @@ def main() -> None:
         "walkforward": cmd_walkforward,
         "shap":        cmd_shap,
         "performance": cmd_performance,
+        "tune":        cmd_tune,
     }
     dispatch[args.command](args)
 

@@ -85,12 +85,14 @@ def train_xgboost(
     X_tr = build_xgb_features(X_train)
     X_te = build_xgb_features(X_test)
 
+    # Usa parámetros de Optuna si están en config, si no los valores por defecto
+    xgb_cfg = get("model", "xgboost") or {}
     model = XGBClassifier(
-        n_estimators=500,
-        max_depth=4,
-        learning_rate=0.05,
-        subsample=0.8,
-        colsample_bytree=0.8,
+        n_estimators=     xgb_cfg.get("n_estimators",     500),
+        max_depth=        xgb_cfg.get("max_depth",         4),
+        learning_rate=    xgb_cfg.get("learning_rate",    0.05),
+        subsample=        xgb_cfg.get("subsample",         0.8),
+        colsample_bytree= xgb_cfg.get("colsample_bytree",  0.8),
         min_child_weight=3,
         gamma=0.1,
         reg_alpha=0.1,
