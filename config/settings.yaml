@@ -49,7 +49,6 @@ model:
     # ── Calendario de earnings ────────────────────────────────────────────
     - days_to_earnings # días hasta el próximo reporte de resultados (0-90)
     # ── Fuerza relativa sectorial ─────────────────────────────────────────
-    - xlc_ret_1d       # retorno diario XLC (Communication Services ETF)
     - googl_vs_xlc     # alpha GOOGL vs XLC a 1 día (outperformance sectorial)
     - meta_ret_1d      # retorno diario META (competidor directo)
   lstm_units:

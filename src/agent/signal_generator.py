@@ -105,14 +105,8 @@ def generate_signal():
         prob_up = float(model.predict(X, verbose=0)[0, 0])
         logger.info("Predicción: solo LSTM (XGBoost no disponible aún)")
 
-    # 5. Calibración de probabilidades (si el calibrador existe)
-    try:
-        from src.models.calibration import calibrate_prob
-        prob_up_raw = prob_up
-        prob_up = calibrate_prob(prob_up, ticker_symbol)
-        logger.info("Probabilidad calibrada: %.1f%% → %.1f%%", prob_up_raw * 100, prob_up * 100)
-    except FileNotFoundError:
-        logger.debug("Calibrador no disponible, usando probabilidad bruta")
+    # Calibración desactivada: Platt Scaler empeora Brier en este modelo.
+    # Se reactivará tras Fase 3 (Optuna) cuando el modelo base mejore.
 
     current_price = df["Close"].iloc[-1]
     rsi = df["RSI"].iloc[-1]
