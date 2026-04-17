@@ -77,6 +77,8 @@ def calculate_all_indicators(df: pd.DataFrame) -> pd.DataFrame:
     from src.features.market_context import add_market_context
     from src.features.momentum import add_momentum_indicators
     from src.features.regime import add_regime_features
+    from src.features.earnings import add_earnings_features
+    from src.features.sector import add_sector_features
 
     df = calculate_rsi(df)
     df = calculate_bollinger_bands(df)
@@ -84,6 +86,8 @@ def calculate_all_indicators(df: pd.DataFrame) -> pd.DataFrame:
     df = add_market_context(df)
     df = add_momentum_indicators(df)
     df = add_regime_features(df)
+    df = add_earnings_features(df)
+    df = add_sector_features(df)
 
     before = len(df)
     df = df.dropna()

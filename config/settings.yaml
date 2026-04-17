@@ -46,6 +46,12 @@ model:
     - ma50_slope       # pendiente MA50 a 5 días (momentum de tendencia media) [SHAP #4]
     - year_position    # posición en el rango de 52 semanas (0=mínimo, 1=máximo)
     - realized_vol     # volatilidad realizada 20 días, anualizada
+    # ── Calendario de earnings ────────────────────────────────────────────
+    - days_to_earnings # días hasta el próximo reporte de resultados (0-90)
+    # ── Fuerza relativa sectorial ─────────────────────────────────────────
+    - xlc_ret_1d       # retorno diario XLC (Communication Services ETF)
+    - googl_vs_xlc     # alpha GOOGL vs XLC a 1 día (outperformance sectorial)
+    - meta_ret_1d      # retorno diario META (competidor directo)
   lstm_units:
     - 128
     - 64

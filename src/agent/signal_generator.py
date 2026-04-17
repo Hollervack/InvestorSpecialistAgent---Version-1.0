@@ -164,12 +164,31 @@ def generate_signal():
     filled = round(prob_up * 10)
     confidence_bar = "█" * filled + "░" * (10 - filled)
 
+    # Put/Call ratio (live, no entra en el modelo LSTM)
+    from src.features.sector import get_put_call_ratio
+    pc_ratio = get_put_call_ratio(ticker_symbol)
+    if pc_ratio is not None:
+        if pc_ratio > 1.5:
+            pc_line = f"⚠️ Put/Call ratio: <b>{pc_ratio:.2f}</b> — presión bajista en opciones"
+        elif pc_ratio < 0.7:
+            pc_line = f"🟢 Put/Call ratio: <b>{pc_ratio:.2f}</b> — presión alcista en opciones"
+        else:
+            pc_line = f"⚖️ Put/Call ratio: <b>{pc_ratio:.2f}</b> — mercado de opciones neutral"
+        pc_section = f"\n{pc_line}"
+    else:
+        pc_section = ""
+
+    # days_to_earnings (si está en el df)
+    dte = int(df["days_to_earnings"].iloc[-1]) if "days_to_earnings" in df.columns else None
+    dte_line = f"\n📅 Earnings en: <b>{dte}d</b>" if dte is not None and dte <= 14 else ""
+
     message = (
         f"<b>📊 {ticker_symbol} — Señal del día</b>\n\n"
         f"💰 Precio actual:           <b>${current_price:.2f}</b>\n"
         f"📈 Prob. +{target_min_pct:.0%} en {target_horizon}d: <b>{prob_up:.0%}</b>\n"
         f"📊 RSI:                     <b>{rsi:.1f}</b>\n"
-        f"📉 Confianza: <code>[{confidence_bar}]</code>\n\n"
+        f"📉 Confianza: <code>[{confidence_bar}]</code>\n"
+        f"{pc_section}{dte_line}\n\n"
         f"🎯 Señal: <b>{signal_display}</b>\n"
         f"📝 {reason}"
     )
