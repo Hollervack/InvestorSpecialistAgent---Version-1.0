@@ -60,3 +60,30 @@ def ensemble_predict(
     )
 
     return prob_combined
+
+
+def ensemble_predict_batch(
+    lstm_model,
+    xgb_model,
+    X_lstm: np.ndarray,
+    weights: tuple[float, float] | None = None,
+) -> np.ndarray:
+    """
+    Versión batch de ensemble_predict para evaluación y calibración.
+
+    Args:
+        X_lstm: shape (n_samples, window, n_features).
+
+    Returns:
+        array (n_samples,) con probabilidades combinadas.
+    """
+    if weights is None:
+        w = get("model", "ensemble_weights")
+        weights = (float(w[0]), float(w[1]))
+    w_lstm, w_xgb = weights
+
+    probs_lstm = lstm_model.predict(X_lstm, verbose=0).flatten()
+    X_xgb      = build_xgb_features(X_lstm)
+    probs_xgb  = xgb_model.predict_proba(X_xgb)[:, 1]
+
+    return w_lstm * probs_lstm + w_xgb * probs_xgb

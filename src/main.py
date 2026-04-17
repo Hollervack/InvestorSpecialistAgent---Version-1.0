@@ -91,8 +91,19 @@ def cmd_train(args: argparse.Namespace) -> None:
 
     # 5. Entrenar XGBoost (ensemble)
     from src.models.xgboost_model import train_xgboost
-    _, xgb_path = train_xgboost(X_train, y_train, X_test, y_test, ticker=ticker)
-    print(f"XGBoost guardado en: {xgb_path}\n")
+    xgb_model, xgb_path = train_xgboost(X_train, y_train, X_test, y_test, ticker=ticker)
+    print(f"XGBoost guardado en: {xgb_path}")
+
+    # 6. Calibración de probabilidades (Platt Scaling sobre el conjunto de test)
+    from src.models.calibration import fit_calibrator
+    from src.models.ensemble import ensemble_predict_batch
+
+    logger.info("Calibrando probabilidades del ensemble...")
+    raw_probs = ensemble_predict_batch(model, xgb_model, X_test)
+    _, cal_path, brier_raw, brier_cal = fit_calibrator(raw_probs, y_test, ticker=ticker)
+    mejora = (brier_raw - brier_cal) / brier_raw * 100
+    print(f"Calibrador guardado en: {cal_path}")
+    print(f"Brier score: {brier_raw:.4f} → {brier_cal:.4f}  ({mejora:+.1f}%)\n")
 
 
 def cmd_signal(args: argparse.Namespace) -> None:
