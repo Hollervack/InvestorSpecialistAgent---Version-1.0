@@ -115,6 +115,14 @@ def cmd_signal(args: argparse.Namespace) -> None:
     cfg_module.load_config()["data"]["ticker"] = ticker
 
     logger.info("=== MODO SIGNAL | ticker=%s ===", ticker)
+
+    # 0. Evaluar señales pendientes de días anteriores
+    from src.database.performance_tracker import evaluate_pending_signals
+    evaluated = evaluate_pending_signals(ticker)
+    if evaluated:
+        hits = sum(1 for e in evaluated if e.get("outcome_correct") == 1)
+        logger.info("Evaluadas %d señales pasadas | aciertos: %d/%d", len(evaluated), hits, len(evaluated))
+
     from src.agent.signal_generator import generate_signal
     from src.database.signal_store import save_signal
 
@@ -275,6 +283,44 @@ def cmd_shap(args: argparse.Namespace) -> None:
     print(f"\nPlot guardado en: {result['plot_path']}\n")
 
 
+def cmd_performance(args: argparse.Namespace) -> None:
+    """Muestra el rendimiento histórico de las señales en producción."""
+    ticker = _resolve_ticker(args.ticker)
+    logger.info("=== MODO PERFORMANCE | ticker=%s ===", ticker)
+
+    from src.database.performance_tracker import get_performance_report, evaluate_pending_signals
+
+    # Evaluar cualquier señal pendiente antes de mostrar el reporte
+    evaluate_pending_signals(ticker)
+
+    report  = get_performance_report(ticker)
+    overall = report["overall"]
+
+    if not overall["total"]:
+        print(f"\nAún no hay señales evaluadas para {ticker}.")
+        print("Las señales se evalúan automáticamente pasados los días del horizonte.\n")
+        return
+
+    w = 57
+    since = (overall["since"] or "")[:10]
+    print(f"\n{'=' * w}")
+    print(f"  PERFORMANCE  {ticker}  |  desde {since}")
+    print(f"{'=' * w}")
+    print(f"  Señales evaluadas  : {overall['total']}")
+    print(f"  Tasa de acierto    : {overall['hit_rate_pct']:.1f}%  "
+          f"({int(overall['correct'])} de {overall['total']})")
+    avg = overall['avg_return_pct'] or 0.0
+    print(f"  Retorno medio      : {avg:+.2f}%")
+    print(f"\n  {'Señal':<16}  {'Total':>5}  {'Aciertos':>8}  {'Hit Rate':>8}  {'Ret. medio':>10}")
+    print(f"  {'-'*16}  {'-'*5}  {'-'*8}  {'-'*8}  {'-'*10}")
+    for row in report["by_signal"]:
+        hit = (row["correct"] / row["total"] * 100) if row["total"] else 0.0
+        avg_r = row["avg_return_pct"] or 0.0
+        print(f"  {row['signal']:<16}  {row['total']:>5}  {int(row['correct']):>8}  "
+              f"{hit:>7.1f}%  {avg_r:>+10.2f}%")
+    print(f"{'=' * w}\n")
+
+
 def cmd_schedule(args: argparse.Namespace) -> None:
     import schedule
     import time
@@ -350,6 +396,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_shap.add_argument("--ticker", default=None,  help="Símbolo del activo")
     p_shap.add_argument("--top",    default=20, type=int, help="Número de features a mostrar (default: 20)")
 
+    # performance
+    p_perf = sub.add_parser("performance", help="Muestra el rendimiento histórico de las señales")
+    p_perf.add_argument("--ticker", default=None, help="Símbolo del activo")
+
     return parser
 
 
@@ -365,6 +415,7 @@ def main() -> None:
         "schedule":    cmd_schedule,
         "walkforward": cmd_walkforward,
         "shap":        cmd_shap,
+        "performance": cmd_performance,
     }
     dispatch[args.command](args)
 
