@@ -49,6 +49,36 @@ def _resolve_paths(ticker: str) -> None:
 
 # ── modos ──────────────────────────────────────────────────────────────────────
 
+def _download_and_process(ticker: str) -> str:
+    """Descarga y procesa datos para un ticker. Devuelve la ruta del CSV procesado."""
+    import os
+    from src.data.fetch_data import download_ticker_data
+    from src.features.indicators import calculate_all_indicators
+    from src.utils import config as cfg_module
+
+    cfg = cfg_module.load_config()
+    raw_path  = f"data/raw/{ticker.upper()}_raw.csv"
+    proc_path = f"data/processed/{ticker.upper()}_processed.csv"
+    os.makedirs("data/raw",       exist_ok=True)
+    os.makedirs("data/processed", exist_ok=True)
+
+    # Guarda el ticker actual en config temporalmente para que los indicadores
+    # (earnings, sector) descarguen el activo correcto
+    original_ticker = cfg["data"].get("ticker")
+    cfg["data"]["ticker"] = ticker.upper()
+    cfg["data"]["raw_path"] = raw_path
+    cfg["data"]["processed_path"] = proc_path
+
+    df = download_ticker_data(ticker, raw_path=raw_path)
+    df = calculate_all_indicators(df)
+    df.to_csv(proc_path)
+    logger.info("Datos procesados de %s guardados en %s", ticker, proc_path)
+
+    # Restaura el ticker original
+    cfg["data"]["ticker"] = original_ticker
+    return proc_path
+
+
 def cmd_train(args: argparse.Namespace) -> None:
     """Descarga datos, calcula indicadores y entrena el modelo LSTM."""
     import os
@@ -58,11 +88,19 @@ def cmd_train(args: argparse.Namespace) -> None:
     from src.utils import config as cfg_module
     cfg_module.load_config()["data"]["ticker"] = ticker
 
-    logger.info("=== MODO TRAIN | ticker=%s ===", ticker)
+    extra_tickers = getattr(args, "extra_tickers", None) or []
+    multi_mode    = bool(extra_tickers)
+    all_tickers   = [ticker] + [t.upper() for t in extra_tickers]
+
+    logger.info(
+        "=== MODO TRAIN | ticker=%s%s ===",
+        ticker,
+        f" | multi-ticker={all_tickers}" if multi_mode else "",
+    )
 
     from src.data.fetch_data import download_googl_data
     from src.features.indicators import calculate_all_indicators
-    from src.models.lstm_model import prepare_data, build_model, train_model
+    from src.models.lstm_model import prepare_data, prepare_data_multi, build_model, train_model
     from src.utils.config import get
 
     raw_path       = get("data", "raw_path")
@@ -71,38 +109,62 @@ def cmd_train(args: argparse.Namespace) -> None:
     os.makedirs(os.path.dirname(processed_path), exist_ok=True)
     os.makedirs("src/models",                    exist_ok=True)
 
-    # 1. Descarga
+    # 1. Descarga y procesado del ticker principal
     df = download_googl_data()
-
-    # 2. Indicadores
     df = calculate_all_indicators(df)
     df.to_csv(processed_path)
     logger.info("Datos procesados guardados en %s", processed_path)
 
-    # 3. Preparar ventanas LSTM
-    X_train, X_test, y_train, y_test, scaler, _ = prepare_data(processed_path)
+    # 1b. Descarga y procesado de tickers extra (multi-ticker)
+    if multi_mode:
+        for t in extra_tickers:
+            print(f"Procesando ticker extra: {t}...")
+            try:
+                _download_and_process(t)
+            except Exception as e:
+                logger.warning("No se pudo procesar %s: %s — omitido", t, e)
 
-    # 4. Entrenar LSTM
+    # 2. Preparar ventanas LSTM (multi-ticker o single)
+    if multi_mode:
+        print(f"\nEntrenando con datos combinados de: {all_tickers}")
+        X_train, X_test, y_train, y_test = prepare_data_multi(all_tickers)
+    else:
+        X_train, X_test, y_train, y_test, _, _ = prepare_data(processed_path)
+
+    # 3. Entrenar LSTM largo (ventana 60d)
     model = build_model((X_train.shape[1], X_train.shape[2]))
     history, saved_path = train_model(
-        model, X_train, y_train, X_test, y_test, ticker=ticker
+        model, X_train, y_train, X_test, y_test, ticker=ticker, variant="long"
     )
-    print(f"\nLSTM guardado en:    {saved_path}")
+    print(f"\nLSTM largo  guardado en: {saved_path}")
+
+    # 4. Entrenar LSTM corto (ventana 20d) — señales de momentum a corto plazo
+    window_short = get("model", "window_short") or 20
+    print(f"\nEntrenando LSTM corto (window={window_short}d)...")
+    if multi_mode:
+        Xs_tr, Xs_te, ys_tr, ys_te = prepare_data_multi(all_tickers, window=window_short)
+    else:
+        Xs_tr, Xs_te, ys_tr, ys_te, _, _ = prepare_data(processed_path, window=window_short)
+    short_model = build_model((Xs_tr.shape[1], Xs_tr.shape[2]))
+    _, short_path = train_model(
+        short_model, Xs_tr, ys_tr, Xs_te, ys_te, ticker=ticker, variant="short"
+    )
+    print(f"LSTM corto  guardado en: {short_path}")
 
     # 5. Entrenar XGBoost (ensemble)
     from src.models.xgboost_model import train_xgboost
     xgb_model, xgb_path = train_xgboost(X_train, y_train, X_test, y_test, ticker=ticker)
-    print(f"XGBoost guardado en: {xgb_path}")
+    print(f"XGBoost     guardado en: {xgb_path}")
 
     # 6. Calibración de probabilidades (Platt Scaling sobre el conjunto de test)
     from src.models.calibration import fit_calibrator
     from src.models.ensemble import ensemble_predict_batch
 
     logger.info("Calibrando probabilidades del ensemble...")
-    raw_probs = ensemble_predict_batch(model, xgb_model, X_test)
+    raw_probs = ensemble_predict_batch(model, xgb_model, X_test, lstm_short=short_model)
     _, cal_path, brier_raw, brier_cal = fit_calibrator(raw_probs, y_test, ticker=ticker)
     mejora = (brier_raw - brier_cal) / brier_raw * 100
-    print(f"Calibrador guardado en: {cal_path}")
+    print(f"Calibrador  guardado en: {cal_path}")
     print(f"Brier score: {brier_raw:.4f} → {brier_cal:.4f}  ({mejora:+.1f}%)\n")
 
 
@@ -416,6 +478,11 @@ def build_parser() -> argparse.ArgumentParser:
     # train
     p_train = sub.add_parser("train", help="Descarga datos y entrena el modelo LSTM")
     p_train.add_argument("--ticker", default=None, help="Símbolo del activo (ej. GOOGL)")
+    p_train.add_argument(
+        "--extra-tickers", nargs="+", default=None, dest="extra_tickers",
+        metavar="TICKER",
+        help="Tickers adicionales para entrenamiento multi-activo (ej. AAPL MSFT NVDA)",
+    )
 
     # signal
     p_signal = sub.add_parser("signal", help="Genera la señal del día")

@@ -4,7 +4,7 @@ from sklearn.preprocessing import MinMaxScaler
 from tensorflow.keras.models import load_model
 
 from src.features.indicators import calculate_all_indicators
-from src.models.lstm_model import get_latest_model_path
+from src.models.lstm_model import get_latest_model_path, get_latest_short_model_path
 from src.notifications.telegram_notifier import send_telegram_message
 from src.utils.config import get
 from src.utils.logger import get_logger
@@ -94,13 +94,26 @@ def generate_signal():
         logger.error("No se pudo cargar el modelo desde %s: %s", model_path, e)
         raise
 
-    # 4. Predicción — ensemble LSTM + XGBoost si está disponible, si no solo LSTM
+    # 4. Predicción — ensemble LSTM-largo + XGBoost + LSTM-corto (cuando estén disponibles)
     try:
         from src.models.xgboost_model import load_xgboost
         from src.models.ensemble import ensemble_predict
         xgb_model = load_xgboost(ticker_symbol)
-        prob_up = ensemble_predict(model, xgb_model, X)
-        logger.info("Predicción: ensemble LSTM + XGBoost")
+
+        # LSTM corto (20d) — opcional; mejora detección de señales de momentum
+        lstm_short = None
+        short_path = get_latest_short_model_path(ticker_symbol)
+        if short_path:
+            try:
+                lstm_short = load_model(short_path)
+                logger.info("LSTM corto cargado desde %s", short_path)
+            except Exception as e:
+                logger.warning("No se pudo cargar el LSTM corto: %s", e)
+
+        n_models = 3 if lstm_short is not None else 2
+        prob_up = ensemble_predict(model, xgb_model, X, lstm_short=lstm_short)
+        logger.info("Predicción: ensemble %d modelos (LSTM-largo + XGBoost%s)",
+                    n_models, " + LSTM-corto" if lstm_short else "")
     except FileNotFoundError:
         prob_up = float(model.predict(X, verbose=0)[0, 0])
         logger.info("Predicción: solo LSTM (XGBoost no disponible aún)")

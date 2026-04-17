@@ -1,16 +1,16 @@
 """
-Ensemble LSTM + XGBoost mediante promedio ponderado de probabilidades.
+Ensemble LSTM-largo + XGBoost + LSTM-corto (opcional) mediante promedio ponderado.
 
-Por qué funciona:
-  - LSTM:    aprende patrones temporales en la secuencia de 60 días
-  - XGBoost: aprende interacciones no lineales entre features del último día
-  - Ensemble: sus errores están parcialmente descorrelacionados → menor varianza
+Modelos:
+  LSTM-largo  (60d) — patrones temporales de medio plazo
+  XGBoost         — interacciones no lineales entre features del último día
+  LSTM-corto  (20d) — señales de momentum a corto plazo (opcional)
 
-La ponderación por defecto (50/50) es un buen punto de partida;
-puede ajustarse en config/settings.yaml (model.ensemble_weights).
+La ponderación por defecto se lee de config model.ensemble_weights:
+  [w_long, w_xgb, w_short]  (3 valores si el LSTM corto está disponible)
+  [w_long, w_xgb]            (2 valores, se normalizan si el corto no existe)
 
-Si el modelo XGBoost no existe (p. ej. antes del primer train completo),
-ensemble_predict hace fallback silencioso al LSTM solo.
+Si el LSTM corto no se pasa, el ensemble funciona como antes (2 modelos).
 """
 from __future__ import annotations
 
@@ -23,67 +23,98 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+def _resolve_weights(weights, has_short: bool):
+    """Devuelve (w_long, w_xgb, w_short) normalizados a suma 1."""
+    if weights is not None:
+        w = list(weights)
+    else:
+        w = [float(x) for x in get("model", "ensemble_weights")]
+
+    if has_short and len(w) >= 3:
+        w_long, w_xgb, w_short = w[0], w[1], w[2]
+    else:
+        w_long, w_xgb = w[0], w[1]
+        w_short = 0.0
+
+    total = w_long + w_xgb + w_short
+    return w_long / total, w_xgb / total, w_short / total
+
+
 def ensemble_predict(
-    lstm_model,
+    lstm_long,
     xgb_model,
     X_lstm: np.ndarray,
-    weights: tuple[float, float] | None = None,
+    lstm_short=None,
+    weights=None,
 ) -> float:
     """
-    Combina las predicciones del LSTM y XGBoost en una única probabilidad.
+    Combina LSTM-largo, XGBoost y (opcionalmente) LSTM-corto en una probabilidad.
 
     Args:
-        lstm_model: Modelo Keras LSTM (salida sigmoid, shape (1,1)).
+        lstm_long:  Modelo Keras LSTM de ventana larga (60d).
         xgb_model:  XGBClassifier entrenado.
-        X_lstm:     Ventana normalizada shape (1, window, n_features).
-        weights:    (w_lstm, w_xgb). Si None, lee model.ensemble_weights del config.
+        X_lstm:     Ventana normalizada shape (1, window_long, n_features).
+        lstm_short: Modelo Keras LSTM de ventana corta (20d). Opcional.
+        weights:    Secuencia (w_long, w_xgb, w_short). Si None, lee del config.
 
     Returns:
         prob_up: probabilidad combinada de subida ≥ target_min_pct (0-1).
     """
-    if weights is None:
-        w = get("model", "ensemble_weights")
-        weights = (float(w[0]), float(w[1]))
+    w_long, w_xgb, w_short = _resolve_weights(weights, lstm_short is not None)
 
-    w_lstm, w_xgb = weights
-
-    prob_lstm = float(lstm_model.predict(X_lstm, verbose=0)[0, 0])
+    prob_long = float(lstm_long.predict(X_lstm, verbose=0)[0, 0])
 
     X_xgb    = build_xgb_features(X_lstm)
     prob_xgb = float(xgb_model.predict_proba(X_xgb)[0, 1])
 
-    prob_combined = w_lstm * prob_lstm + w_xgb * prob_xgb
+    prob_combined = w_long * prob_long + w_xgb * prob_xgb
 
-    logger.debug(
-        "Ensemble | lstm=%.3f (×%.2f) | xgb=%.3f (×%.2f) | combined=%.3f",
-        prob_lstm, w_lstm, prob_xgb, w_xgb, prob_combined,
-    )
+    if lstm_short is not None and w_short > 0:
+        short_window = lstm_short.input_shape[1]
+        X_short      = X_lstm[:, -short_window:, :]
+        prob_short   = float(lstm_short.predict(X_short, verbose=0)[0, 0])
+        prob_combined += w_short * prob_short
+        logger.debug(
+            "Ensemble 3-modelo | long=%.3f (×%.2f) | xgb=%.3f (×%.2f) | short=%.3f (×%.2f) | combined=%.3f",
+            prob_long, w_long, prob_xgb, w_xgb, prob_short, w_short, prob_combined,
+        )
+    else:
+        logger.debug(
+            "Ensemble 2-modelo | long=%.3f (×%.2f) | xgb=%.3f (×%.2f) | combined=%.3f",
+            prob_long, w_long, prob_xgb, w_xgb, prob_combined,
+        )
 
     return prob_combined
 
 
 def ensemble_predict_batch(
-    lstm_model,
+    lstm_long,
     xgb_model,
     X_lstm: np.ndarray,
-    weights: tuple[float, float] | None = None,
+    lstm_short=None,
+    weights=None,
 ) -> np.ndarray:
     """
-    Versión batch de ensemble_predict para evaluación y calibración.
+    Versión batch de ensemble_predict para calibración, backtest y walk-forward.
 
     Args:
-        X_lstm: shape (n_samples, window, n_features).
+        X_lstm: shape (n_samples, window_long, n_features).
 
     Returns:
         array (n_samples,) con probabilidades combinadas.
     """
-    if weights is None:
-        w = get("model", "ensemble_weights")
-        weights = (float(w[0]), float(w[1]))
-    w_lstm, w_xgb = weights
+    w_long, w_xgb, w_short = _resolve_weights(weights, lstm_short is not None)
 
-    probs_lstm = lstm_model.predict(X_lstm, verbose=0).flatten()
+    probs_long = lstm_long.predict(X_lstm, verbose=0).flatten()
     X_xgb      = build_xgb_features(X_lstm)
     probs_xgb  = xgb_model.predict_proba(X_xgb)[:, 1]
 
-    return w_lstm * probs_lstm + w_xgb * probs_xgb
+    combined = w_long * probs_long + w_xgb * probs_xgb
+
+    if lstm_short is not None and w_short > 0:
+        short_window = lstm_short.input_shape[1]
+        X_short      = X_lstm[:, -short_window:, :]
+        probs_short  = lstm_short.predict(X_short, verbose=0).flatten()
+        combined    += w_short * probs_short
+
+    return combined

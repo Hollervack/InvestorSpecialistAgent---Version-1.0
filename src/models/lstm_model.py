@@ -19,31 +19,52 @@ MODELS_DIR = "src/models"
 
 # ── Versionado de modelos ──────────────────────────────────────────────────────
 
-def _model_filename(ticker: str) -> str:
-    """Genera el nombre de fichero con timestamp para un nuevo modelo."""
+def _model_filename(ticker: str, variant: str = "long") -> str:
+    """Genera el nombre de fichero con timestamp para un nuevo modelo.
+
+    variant="long"  → {TICKER}_lstm_long_{ts}.keras   (ventana 60d)
+    variant="short" → {TICKER}_lstm_short_{ts}.keras  (ventana 20d)
+    """
     ts = datetime.now().strftime("%Y%m%d_%H%M")
-    return os.path.join(MODELS_DIR, f"{ticker.upper()}_lstm_{ts}.keras")
+    return os.path.join(MODELS_DIR, f"{ticker.upper()}_lstm_{variant}_{ts}.keras")
 
 
 def get_latest_model_path(ticker: str) -> str:
     """
-    Devuelve la ruta del modelo más reciente para el ticker dado.
-    Los ficheros se nombran con timestamp (YYYYMMDD_HHMM), por lo que el
-    orden lexicográfico coincide con el cronológico.
+    Devuelve la ruta del modelo LSTM largo (60d) más reciente para el ticker.
+
+    Busca primero el nuevo formato (_long_); si no existe, acepta el formato
+    antiguo (_lstm_YYYYMMDD_) para mantener compatibilidad.
 
     Raises:
         FileNotFoundError: si no existe ningún modelo entrenado para ese ticker.
     """
-    pattern = os.path.join(MODELS_DIR, f"{ticker.upper()}_lstm_*.keras")
-    candidates = sorted(glob.glob(pattern))
+    t = ticker.upper()
+    # Nuevo formato
+    candidates = sorted(glob.glob(os.path.join(MODELS_DIR, f"{t}_lstm_long_*.keras")))
+    if not candidates:
+        # Formato antiguo: excluye explícitamente los modelos _short_
+        all_candidates = sorted(glob.glob(os.path.join(MODELS_DIR, f"{t}_lstm_*.keras")))
+        candidates = [p for p in all_candidates if "_short_" not in os.path.basename(p)]
     if not candidates:
         raise FileNotFoundError(
             f"No se encontró ningún modelo para '{ticker}' en {MODELS_DIR}. "
             "Ejecuta el entrenamiento primero."
         )
     latest = candidates[-1]
-    logger.debug("Modelo más reciente para %s: %s", ticker, latest)
+    logger.debug("Modelo LSTM largo más reciente para %s: %s", ticker, latest)
     return latest
+
+
+def get_latest_short_model_path(ticker: str) -> str | None:
+    """
+    Devuelve la ruta del modelo LSTM corto (20d) más reciente, o None si no existe.
+    No lanza excepción — el modelo corto es opcional en el ensemble.
+    """
+    candidates = sorted(glob.glob(
+        os.path.join(MODELS_DIR, f"{ticker.upper()}_lstm_short_*.keras")
+    ))
+    return candidates[-1] if candidates else None
 
 
 def list_model_versions(ticker: str) -> list[str]:
@@ -106,6 +127,84 @@ def prepare_data(filepath: str = None, window: int = None):
     return X_train, X_test, y_train, y_test, scaler, features
 
 
+def prepare_data_multi(tickers: list[str], window: int = None):
+    """
+    Prepara datos de múltiples tickers para entrenar un modelo más generalizable.
+
+    Estrategia:
+    - Cada ticker se escala de forma independiente (MinMaxScaler propio) para
+      evitar que diferencias de precio absoluto entre activos contaminen las features.
+    - Cada ticker se divide en train/test respetando el orden temporal.
+    - Los bloques de train de todos los tickers se concatenan y se barajan.
+    - Los bloques de test se concatenan sin barajar (orden cronológico intraticker).
+
+    Esto permite que el modelo aprenda patrones de mercado generales
+    (bull/bear, reversión a la media…) en lugar de memorizar un solo activo.
+    """
+    window      = window or get("model", "window")
+    features    = get("model", "features")
+    train_split = get("model", "train_split")
+    horizon     = get("model", "target_horizon")
+    min_pct     = get("model", "target_min_pct")
+    close_col   = features.index("Close")
+
+    X_trains, X_tests, y_trains, y_tests = [], [], [], []
+
+    for t in tickers:
+        # Ruta del CSV procesado para este ticker
+        processed = get("data", "processed_path").replace(
+            tickers[0].upper(), t.upper()
+        )
+        if not os.path.exists(processed):
+            logger.warning("CSV no encontrado para %s (%s) — omitido", t, processed)
+            continue
+
+        df = pd.read_csv(processed, index_col="Date", parse_dates=True)
+        missing = [f for f in features if f not in df.columns]
+        if missing:
+            logger.warning("Columnas faltantes en %s: %s — omitido", t, missing)
+            continue
+
+        data = df[features].values
+        scaler = MinMaxScaler()
+        scaled = scaler.fit_transform(data)
+
+        X, y = [], []
+        for i in range(window, len(scaled) - horizon):
+            X.append(scaled[i - window:i])
+            ret = (data[i + horizon, close_col] - data[i, close_col]) / data[i, close_col]
+            y.append(1.0 if ret >= min_pct else 0.0)
+
+        X = np.array(X)
+        y = np.array(y)
+        split = int(len(X) * train_split)
+        X_trains.append(X[:split])
+        X_tests.append(X[split:])
+        y_trains.append(y[:split])
+        y_tests.append(y[split:])
+        logger.info("Ticker %s | train=%d | test=%d", t, split, len(X) - split)
+
+    if not X_trains:
+        raise ValueError("Ningún ticker pudo cargarse para el entrenamiento multi-ticker.")
+
+    X_train = np.concatenate(X_trains, axis=0)
+    X_test  = np.concatenate(X_tests,  axis=0)
+    y_train = np.concatenate(y_trains, axis=0)
+    y_test  = np.concatenate(y_tests,  axis=0)
+
+    # Barajar solo el train para que el modelo no aprenda el orden de los tickers
+    rng = np.random.default_rng(42)
+    idx = rng.permutation(len(X_train))
+    X_train, y_train = X_train[idx], y_train[idx]
+
+    pct_up = 100 * y_train.mean()
+    logger.info(
+        "Multi-ticker preparado | tickers=%s | train=%d | test=%d | etiquetas-subida=%.1f%%",
+        tickers, len(X_train), len(X_test), pct_up,
+    )
+    return X_train, X_test, y_train, y_test
+
+
 def build_model(input_shape: tuple) -> Sequential:
     """Construye la arquitectura del modelo LSTM."""
     lstm_units = get("model", "lstm_units")
@@ -126,7 +225,7 @@ def build_model(input_shape: tuple) -> Sequential:
 
 
 def train_model(model, X_train, y_train, X_test, y_test,
-                ticker: str = None, epochs: int = None):
+                ticker: str = None, epochs: int = None, variant: str = "long"):
     """
     Entrena el modelo LSTM con early stopping y lo guarda con timestamp.
 
@@ -139,7 +238,7 @@ def train_model(model, X_train, y_train, X_test, y_test,
     epochs = epochs or get("model", "epochs")
     batch_size = get("model", "batch_size")
     patience = get("model", "early_stopping_patience")
-    save_path = _model_filename(ticker)
+    save_path = _model_filename(ticker, variant=variant)
 
     early_stop = EarlyStopping(
         monitor="val_loss",
