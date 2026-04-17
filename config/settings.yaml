@@ -1,59 +1,48 @@
 data:
   ticker: GOOGL
-  start_date: "2018-01-01"
-  period_live: "2y"    # 2 años: necesario para MA200 (200 barras) + ventana LSTM (60)
+  start_date: '2018-01-01'
+  period_live: 2y
   raw_path: data/raw/{ticker}_raw.csv
   processed_path: data/processed/{ticker}_processed.csv
-
 model:
-  window: 60
+  window: 40
   features:
-    # ── Precio y volumen ──────────────────────────────────────────────────
-    - Close
-    - Volume
-    # ── Indicadores técnicos clásicos ────────────────────────────────────
-    - RSI
-    - BB_upper
-    - BB_lower
-    - MA20
-    # ── Elliott Wave: ZigZag ─────────────────────────────────────────────
-    - zz_trend          # dirección del ZigZag (+1 alcista / -1 bajista)  [SHAP #1]
-    - zz_swing_pct      # progreso del swing actual respecto al swing previo
-    # ── Elliott Wave: Fibonacci (niveles clave) ───────────────────────────
-    - fib_dist_382      # distancia normalizada al nivel 38.2 %
-    - fib_dist_500      # distancia normalizada al nivel 50.0 %
-    - fib_dist_618      # distancia normalizada al nivel 61.8 % (ratio áureo)
-    - fib_nearest       # ratio del nivel Fibonacci más cercano al precio
-    # ── Elliott Wave: posición de onda ────────────────────────────────────
-    - wave_maturity     # madurez de la onda actual (0 = inicio, 1 = fin)
-    - correction_depth  # profundidad del retroceso actual (ratio 0-1)
-    - impulse_strength  # fortaleza relativa del impulso (0-1)            [SHAP #10]
-    # ── Contexto de mercado (SPX + VIX) ──────────────────────────────────
-    - spx_ret_5d       # retorno semanal del S&P 500                      [SHAP #5]
-    - vix              # nivel del VIX (índice de volatilidad/miedo)
-    - vix_ret_1d       # cambio diario del VIX                            [SHAP #6]
-    - googl_vs_spx     # fuerza relativa GOOGL vs S&P 500 (1 día)         [SHAP #3]
-    # ── Momentum y volatilidad ────────────────────────────────────────────
-    - macd             # MACD line: EMA12 − EMA26
-    - macd_signal      # línea de señal: EMA9 del MACD
-    - atr_pct          # ATR 14 períodos como % del precio (volatilidad real)
-    - adx              # ADX 14 períodos: fuerza de la tendencia (0-100)
-    - di_plus          # +DI: presión compradora                          [SHAP #8]
-    - di_minus         # -DI: presión vendedora                           [SHAP #2]
-    # ── Régimen de mercado ────────────────────────────────────────────────
-    - price_vs_ma200   # distancia normalizada al MA200 (bull/bear indicator)
-    - ma50_vs_ma200    # magnitud del golden/death cross
-    - ma50_slope       # pendiente MA50 a 5 días (momentum de tendencia media) [SHAP #4]
-    - year_position    # posición en el rango de 52 semanas (0=mínimo, 1=máximo)
-    - realized_vol     # volatilidad realizada 20 días, anualizada
-    # ── Calendario de earnings ────────────────────────────────────────────
-    - days_to_earnings # días hasta el próximo reporte de resultados (0-90)
-    # ── Fuerza relativa sectorial ─────────────────────────────────────────
-    - googl_vs_xlc     # alpha GOOGL vs XLC a 1 día (outperformance sectorial)
-    - meta_ret_1d      # retorno diario META (competidor directo)
+  - Close
+  - Volume
+  - RSI
+  - BB_upper
+  - BB_lower
+  - MA20
+  - zz_trend
+  - zz_swing_pct
+  - fib_dist_382
+  - fib_dist_500
+  - fib_dist_618
+  - fib_nearest
+  - wave_maturity
+  - correction_depth
+  - impulse_strength
+  - spx_ret_5d
+  - vix
+  - vix_ret_1d
+  - googl_vs_spx
+  - macd
+  - macd_signal
+  - atr_pct
+  - adx
+  - di_plus
+  - di_minus
+  - price_vs_ma200
+  - ma50_vs_ma200
+  - ma50_slope
+  - year_position
+  - realized_vol
+  - days_to_earnings
+  - googl_vs_xlc
+  - meta_ret_1d
   lstm_units:
-    - 128
-    - 64
+  - 192
+  - 32
   dense_units: 32
   dropout: 0.2
   batch_size: 32
@@ -61,6 +50,7 @@ model:
   early_stopping_patience: 20
   model_path: src/models/{ticker}_lstm.keras
   train_split: 0.8
+<<<<<<< Updated upstream
   target_horizon: 3      # días hacia adelante para el target de predicción
   target_min_pct: 0.01   # movimiento mínimo (1 %) para etiquetar como subida
   window_short: 20       # ventana del LSTM corto (señales de momentum a corto plazo)
@@ -69,32 +59,40 @@ model:
     - 0.45
     - 0.10
 
+=======
+  target_horizon: 3
+  target_min_pct: 0.01
+  ensemble_weights:
+  - 0.5
+  - 0.5
+  xgboost:
+    n_estimators: 400
+    max_depth: 3
+    learning_rate: 0.02084
+    subsample: 0.7
+    colsample_bytree: 0.9
+>>>>>>> Stashed changes
 indicators:
   rsi_period: 14
   bollinger_period: 20
   bollinger_std: 2.0
-  zigzag_threshold: 0.05   # movimiento mínimo (5 %) para confirmar un swing
-
+  zigzag_threshold: 0.05
 signals:
-  lstm_threshold: 0.60   # umbral base: prob ≥ 0.60 → COMPRA, ≤ 0.40 → VENDE
-  strong_threshold: 0.70 # umbral fuerte: prob ≥ 0.70 → COMPRA FUERTE, ≤ 0.30 → VENDE FUERTE
+  lstm_threshold: 0.6
+  strong_threshold: 0.7
   rsi_overbought: 70
   rsi_oversold: 30
-
 backtesting:
-  start_date: "2022-01-01"
+  start_date: '2022-01-01'
   end_date: null
   min_rows: 100
-
 scheduler:
-  run_time: "15:00"
-  timezone: "Europe/Madrid"
-
+  run_time: '15:00'
+  timezone: Europe/Madrid
 database:
   path: data/signals.db
-
 logging:
   level: INFO
   file: logs/agent.log
-  format: "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
-  date_format: "%Y-%m-%d %H:%M:%S"
+  format: '%(asctime)s [%(levelname)s] %(name)s: %(message)s'
+  date_format: '%Y-%m-%d %H:%M:%S'
