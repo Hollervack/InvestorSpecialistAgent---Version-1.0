@@ -40,6 +40,7 @@ model:
   - days_to_earnings
   - googl_vs_xlc
   - meta_ret_1d
+  - sentiment_score
   lstm_units:
   - 192
   - 32
@@ -80,6 +81,14 @@ backtesting:
 scheduler:
   run_time: '15:00'
   timezone: Europe/Madrid
+sentiment:
+  enabled: true
+  history_cutoff_days: 30   # días atrás hasta los que se hace fetch real (el resto → 0.0)
+  news_weight: 0.50          # peso de yfinance news en el score compuesto
+  reddit_weight: 0.30        # peso de Reddit (r/investing + r/stocks)
+  stocktwits_weight: 0.20    # peso de StockTwits bullish/bearish ratio
+  cache_path: data/sentiment_cache.db
+  # newsapi_key: ""          # opcional — NewsAPI.org key para más cobertura de noticias
 database:
   path: data/signals.db
 logging:
