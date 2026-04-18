@@ -491,16 +491,31 @@ def cmd_tune(args: argparse.Namespace) -> None:
 def cmd_schedule(args: argparse.Namespace) -> None:
     import schedule
     import time
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
 
-    ticker   = _resolve_ticker(args.ticker)
-    run_time = get("scheduler", "run_time")
+    ticker      = _resolve_ticker(args.ticker)
+    run_time    = get("scheduler", "run_time")
+    check_min   = get("scheduler", "check_interval_min") or 30
+    cooldown_h  = get("scheduler", "urgent_cooldown_hours") or 2
 
-    # Acepta tanto un string único ("15:30") como una lista (["09:30", "15:30"])
     run_times = [run_time] if isinstance(run_time, str) else list(run_time)
 
     logger.info("=== MODO SCHEDULE | ticker=%s | horas=%s ===", ticker, run_times)
-    print(f"Scheduler activo — ejecutará la señal de {ticker} a las: {', '.join(run_times)}")
+    print(f"Scheduler activo — señal de {ticker} a las: {', '.join(run_times)}")
+    print(f"Monitoreo urgente: cada {check_min} min en horario de mercado (9:30–16:00 ET)")
     print("Pulsa Ctrl+C para detener.\n")
+
+    # Estado de deduplicación para alertas urgentes (en memoria, solo esta sesión)
+    _urgent: dict = {"last_signal": None, "last_ts": None}
+
+    def _is_market_hours() -> bool:
+        now_et = datetime.now(ZoneInfo("America/New_York"))
+        if now_et.weekday() >= 5:
+            return False
+        open_  = now_et.replace(hour=9,  minute=30, second=0, microsecond=0)
+        close_ = now_et.replace(hour=16, minute=0,  second=0, microsecond=0)
+        return open_ <= now_et <= close_
 
     def _job():
         logger.info("Scheduler: ejecutando señal para %s", ticker)
@@ -510,9 +525,42 @@ def cmd_schedule(args: argparse.Namespace) -> None:
         except Exception as e:
             logger.error("Error durante la ejecución programada: %s", e)
 
+    def _urgent_check():
+        if not _is_market_hours():
+            return
+        logger.info("Scheduler: check urgente para %s", ticker)
+
+        # Resolver ticker en config para que signal_generator lo use
+        from src.utils import config as cfg_module
+        cfg_module.load_config()["data"]["ticker"] = ticker
+
+        try:
+            from src.agent.signal_generator import check_urgent_threshold
+            triggered, prob_up, signal = check_urgent_threshold()
+        except Exception as e:
+            logger.error("Error en check urgente: %s", e)
+            return
+
+        if not triggered:
+            return
+
+        now = datetime.now()
+        last_ts     = _urgent["last_ts"]
+        last_signal = _urgent["last_signal"]
+        cooldown_ok = last_ts is None or (now - last_ts).total_seconds() / 3600 >= cooldown_h
+        signal_changed = signal != last_signal
+
+        if signal_changed or cooldown_ok:
+            _urgent["last_signal"] = signal
+            _urgent["last_ts"]     = now
+            logger.info("Alerta urgente enviada: %s prob_up=%.1f%%", signal, prob_up * 100)
+
     for hora in run_times:
         schedule.every().day.at(hora).do(_job)
         logger.info("Programado: %s a las %s", ticker, hora)
+
+    schedule.every(check_min).minutes.do(_urgent_check)
+    logger.info("Check urgente programado cada %d min durante horario de mercado", check_min)
 
     while True:
         schedule.run_pending()

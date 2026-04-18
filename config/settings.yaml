@@ -81,6 +81,10 @@ backtesting:
 scheduler:
   run_time: '15:00'
   timezone: Europe/Madrid
+  check_interval_min: 30     # intervalo en minutos para el check urgente intraday
+  urgent_high: 0.75          # prob_up > umbral → COMPRA_FUERTE urgente
+  urgent_low: 0.25           # prob_up < umbral → VENDE_FUERTE urgente
+  urgent_cooldown_hours: 2   # horas mínimas entre alertas urgentes del mismo tipo
 sentiment:
   enabled: true
   history_cutoff_days: 30   # días atrás hasta los que se hace fetch real (el resto → 0.0)
