@@ -213,10 +213,12 @@ def cmd_backtest(args: argparse.Namespace) -> None:
         save_to_db=not args.no_db,
     )
 
-    w  = 58
-    bd = summary["signals_breakdown"]
+    w    = 60
+    bd   = summary["signals_breakdown"]
+    mode = summary.get("mode", "ensemble")
     print("\n" + "=" * w)
     print(f"  BACKTEST  {summary['ticker']}  |  {summary['period']}")
+    print(f"  Modo: {mode}")
     print("=" * w)
     print(f"  Señales totales     : {summary['total_signals']}")
     print(f"    COMPRA_FUERTE : {bd.get('COMPRA_FUERTE', 0)}")
@@ -232,7 +234,58 @@ def cmd_backtest(args: argparse.Namespace) -> None:
     print(f"  Max drawdown        : {summary['max_drawdown_pct']:.2f}%")
     print(f"  Sharpe ratio        : {summary['sharpe_ratio']:.3f}")
     print(f"  Buy & Hold          : {summary['buy_hold_return_pct']:+.2f}%")
+    if mode != "ensemble":
+        print(f"\n  AVISO: modelos no disponibles — se usó RSI+Bollinger.")
+        print(f"  Para usar el ensemble entrena primero: python -m src.main train")
     print("=" * w + "\n")
+
+
+def cmd_simulate(args: argparse.Namespace) -> None:
+    ticker = _resolve_ticker(args.ticker)
+    logger.info("=== MODO SIMULATE | ticker=%s | capital=$%.0f ===", ticker, args.capital)
+
+    from src.backtesting.simulate import run_simulate
+    summary = run_simulate(
+        ticker=ticker,
+        start_date=args.start or None,
+        end_date=args.end or None,
+        initial_capital=args.capital,
+        commission_rate=args.commission / 100,
+    )
+
+    w = 60
+    delta = summary["final_capital"] - summary["initial_capital"]
+    sign  = "+" if delta >= 0 else ""
+    print("\n" + "=" * w)
+    print(f"  SIMULATE  {summary['ticker']}  |  {summary['period']}")
+    print(f"  Comisión: {summary['commission_rate_pct']:.2f}% por operación")
+    print("=" * w)
+    print(f"  Capital inicial   : ${summary['initial_capital']:>10.2f}")
+    print(f"  Capital final     : ${summary['final_capital']:>10.2f}  ({sign}{delta:+.2f})")
+    print(f"  Retorno total     : {summary['total_return_pct']:+.2f}%")
+    print("-" * w)
+    print(f"  Max drawdown      : {summary['max_drawdown_pct']:.2f}%")
+    print(f"  Sharpe ratio      : {summary['sharpe_ratio']:.3f}")
+    print(f"  Operaciones       : {summary['n_trades']}  "
+          f"(gana={summary['wins']}  pierde={summary['losses']}  "
+          f"win rate={summary['win_rate_pct']:.1f}%)")
+    print("-" * w)
+    print(f"  Buy & Hold        : {summary['buy_hold_return_pct']:+.2f}%  "
+          f"(${summary['buy_hold_capital']:.2f})")
+    bh_diff = summary["final_capital"] - summary["buy_hold_capital"]
+    print(f"  vs Buy & Hold     : {'+' if bh_diff >= 0 else ''}{bh_diff:.2f} USD")
+    print("=" * w)
+
+    if summary["trade_log"]:
+        print(f"\n  {'Fecha':>12}  {'Acción':>12}  {'%':>4}  {'Precio':>8}  {'PnL':>8}  {'Prob↑':>6}")
+        print(f"  {'-'*12}  {'-'*12}  {'-'*4}  {'-'*8}  {'-'*8}  {'-'*6}")
+        for t in summary["trade_log"]:
+            pnl_str  = f"{t['pnl']:+.2f}"    if "pnl"    in t else "       "
+            prob_str = f"{t['prob_up']:.2f}"  if t.get("prob_up") is not None else "  — "
+            frac_str = f"{int(t.get('fraction', 1.0) * 100)}%"
+            print(f"  {t['date']:>12}  {t['action']:>12}  {frac_str:>4}  ${t['price']:>7.2f}  "
+                  f"{pnl_str:>8}  {prob_str:>6}")
+    print()
 
 
 def cmd_history(args: argparse.Namespace) -> None:
@@ -526,6 +579,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_tune.add_argument("--mode",    default="both", choices=["lstm", "xgboost", "both"],
                         help="Qué optimizar: lstm, xgboost o both (default: both)")
 
+    # simulate
+    p_sim = sub.add_parser(
+        "simulate",
+        help="Paper trading con el ensemble real — simula portfolio con capital inicial",
+    )
+    p_sim.add_argument("--ticker",     default=None,   help="Símbolo del activo")
+    p_sim.add_argument("--start",      default=None,   help="Fecha inicio YYYY-MM-DD")
+    p_sim.add_argument("--end",        default=None,   help="Fecha fin YYYY-MM-DD")
+    p_sim.add_argument("--capital",    default=2000.0, type=float,
+                       help="Capital inicial en USD (default: 2000)")
+    p_sim.add_argument("--commission", default=0.25,   type=float,
+                       help="Comisión por operación en %% (default: 0.25)")
+
     return parser
 
 
@@ -543,6 +609,7 @@ def main() -> None:
         "shap":        cmd_shap,
         "performance": cmd_performance,
         "tune":        cmd_tune,
+        "simulate":    cmd_simulate,
     }
     dispatch[args.command](args)
 

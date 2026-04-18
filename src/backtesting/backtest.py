@@ -1,16 +1,20 @@
 """
-Backtesting basado en indicadores técnicos (RSI + Bandas de Bollinger).
+Backtesting usando el ensemble real (LSTM-largo + XGBoost + LSTM-corto opcional).
 
-Para cada día del periodo histórico:
-  1. Calcula indicadores sobre los datos hasta ese día.
-  2. Genera una señal con la misma lógica que signal_generator (sin LSTM).
-  3. Evalúa el resultado `target_horizon` días después (coherente con el modelo live).
-  4. Registra el resultado en la base de datos (source='backtest').
+Para cada día del periodo histórico (desde la barra `window`):
+  1. Extrae ventana de `window` días y la escala con MinMaxScaler (igual que live).
+  2. Llama a ensemble_predict_batch para obtener prob_up.
+  3. Aplica la misma lógica de señal de 5 niveles que signal_generator.py.
+  4. Evalúa el resultado `target_horizon` días después.
+  5. Registra en la base de datos (source='backtest').
+
+Si los modelos no están disponibles, cae en RSI+Bollinger con aviso.
 
 Métricas calculadas:
   - Hit rate (solo señales accionables: COMPRA / VENDE)
   - Retorno medio y acumulado simulado
   - Max drawdown sobre la curva de equity simulada
+  - Sharpe ratio anualizado
   - Comparativa contra buy-and-hold del mismo periodo
 """
 from __future__ import annotations
@@ -19,6 +23,7 @@ import numpy as np
 import yfinance as yf
 import pandas as pd
 from datetime import datetime
+from sklearn.preprocessing import MinMaxScaler
 from typing import Optional
 
 from src.features.indicators import calculate_all_indicators
@@ -33,6 +38,73 @@ BUY_SIGNALS  = {"COMPRA", "COMPRA_FUERTE"}
 SELL_SIGNALS = {"VENDE", "VENDE_FUERTE"}
 
 
+def _load_ensemble_models(ticker: str):
+    """Carga LSTM-largo, XGBoost y (opcional) LSTM-corto. Devuelve (lstm_long, xgb, lstm_short)."""
+    from tensorflow.keras.models import load_model
+    from src.models.lstm_model import get_latest_model_path, get_latest_short_model_path
+    from src.models.xgboost_model import load_xgboost
+
+    lstm_long  = load_model(get_latest_model_path(ticker))
+    xgb_model  = load_xgboost(ticker)
+
+    lstm_short = None
+    short_path = get_latest_short_model_path(ticker)
+    if short_path:
+        try:
+            lstm_short = load_model(short_path)
+        except Exception as e:
+            logger.warning("No se pudo cargar LSTM corto: %s", e)
+
+    n = 3 if lstm_short is not None else 2
+    logger.info("Modelos cargados para backtest ensemble (%d modelos)", n)
+    return lstm_long, xgb_model, lstm_short
+
+
+def _build_windows(df: pd.DataFrame, window: int, features: list[str], n_bars: int) -> np.ndarray:
+    """
+    Construye el array (n_bars, window, n_features) escalando cada ventana
+    con su propio MinMaxScaler, igual que prepare_latest_window en live.
+    """
+    X_list = []
+    start  = len(df) - n_bars - window
+    for i in range(n_bars):
+        idx   = start + window + i
+        chunk = df[features].values[idx - window : idx]  # (window, n_features)
+        scaler = MinMaxScaler()
+        X_list.append(scaler.fit_transform(chunk))
+    return np.array(X_list)  # (n_bars, window, n_features)
+
+
+def _ensemble_signal(
+    prob_up: float,
+    rsi: float,
+    bb_upper: float,
+    bb_lower: float,
+    current_price: float,
+) -> tuple[str, str]:
+    """Lógica de señal de 5 niveles idéntica a signal_generator.py."""
+    strong_threshold = get("signals", "strong_threshold")
+    lstm_threshold   = get("signals", "lstm_threshold")
+    rsi_overbought   = get("signals", "rsi_overbought")
+    rsi_oversold     = get("signals", "rsi_oversold")
+
+    prob_down = 1.0 - prob_up
+
+    if prob_up >= strong_threshold and rsi < rsi_overbought:
+        return "COMPRA_FUERTE", f"Alta convicción alcista ({prob_up:.0%})"
+    if prob_up >= lstm_threshold and rsi < rsi_overbought:
+        return "COMPRA", f"Prob. de subida {prob_up:.0%}"
+    if prob_down >= strong_threshold and rsi > rsi_oversold:
+        return "VENDE_FUERTE", f"Alta convicción bajista ({prob_down:.0%})"
+    if prob_down >= lstm_threshold and rsi > rsi_oversold:
+        return "VENDE", f"Prob. de bajada {prob_down:.0%}"
+    if current_price <= bb_lower:
+        return "COMPRA", "Fallback: precio en banda inferior de Bollinger"
+    if current_price >= bb_upper:
+        return "VENDE", "Fallback: precio en banda superior de Bollinger"
+    return "ESPERA", "Convicción insuficiente"
+
+
 def _apply_signal_rules(
     current_price: float,
     rsi: float,
@@ -41,7 +113,7 @@ def _apply_signal_rules(
     rsi_overbought: float = None,
     rsi_oversold: float = None,
 ) -> tuple[str, str]:
-    """Misma lógica que signal_generator pero sin componente LSTM."""
+    """Fallback RSI+Bollinger (usado cuando no hay modelos disponibles)."""
     rsi_overbought = rsi_overbought or get("signals", "rsi_overbought")
     rsi_oversold   = rsi_oversold   or get("signals", "rsi_oversold")
 
@@ -57,7 +129,6 @@ def _apply_signal_rules(
 
 
 def _max_drawdown(returns_pct: list[float]) -> float:
-    """Calcula el máximo drawdown sobre una curva de equity simulada."""
     equity = np.cumprod(1 + np.array(returns_pct) / 100)
     peak   = np.maximum.accumulate(equity)
     dd     = (equity - peak) / peak
@@ -65,7 +136,6 @@ def _max_drawdown(returns_pct: list[float]) -> float:
 
 
 def _sharpe(returns_pct: list[float], periods_per_year: int = 252) -> float:
-    """Sharpe ratio anualizado asumiendo tasa libre de riesgo = 0."""
     r = np.array(returns_pct)
     if len(r) < 2 or r.std() == 0:
         return 0.0
@@ -79,29 +149,27 @@ def run_backtest(
     save_to_db: bool = True,
 ) -> dict:
     """
-    Ejecuta el backtest y devuelve un resumen con métricas.
+    Ejecuta el backtest con el ensemble real y devuelve un resumen de métricas.
 
-    Args:
-        ticker:     Símbolo del activo (por defecto el del config).
-        start_date: Fecha de inicio del periodo (YYYY-MM-DD).
-        end_date:   Fecha de fin del periodo (YYYY-MM-DD, None = hoy).
-        save_to_db: Si True, guarda cada señal generada en SQLite.
+    Usa los modelos entrenados (LSTM-largo + XGBoost + LSTM-corto opcional).
+    Si no hay modelos disponibles, cae en RSI+Bollinger con aviso.
 
-    Returns:
-        Dict con métricas: hit_rate, avg_return, max_drawdown,
-        sharpe, buy_hold_return, signals_breakdown, trades.
+    NOTA: los modelos fueron entrenados sobre parte de este histórico → look-ahead
+    bias parcial. Para validación sin sesgo usar `walkforward`.
     """
     ticker         = (ticker or get("data", "ticker")).upper()
     start_date     = start_date or get("backtesting", "start_date")
     end_date       = end_date   or get("backtesting", "end_date") or datetime.today().strftime("%Y-%m-%d")
     window         = get("model", "window")
+    features       = get("model", "features")
     min_rows       = get("backtesting", "min_rows")
     target_horizon = get("model", "target_horizon")
     target_min_pct = get("model", "target_min_pct")
 
-    logger.info("Iniciando backtest | ticker=%s | %s → %s | horizonte=%dd",
+    logger.info("Iniciando backtest ensemble | ticker=%s | %s → %s | horizonte=%dd",
                 ticker, start_date, end_date, target_horizon)
 
+    # ── Datos históricos ───────────────────────────────────────────────────────
     try:
         df_raw = yf.Ticker(ticker).history(start=start_date, end=end_date)
     except Exception as e:
@@ -112,7 +180,7 @@ def run_backtest(
         raise ValueError(f"No hay datos para {ticker} en el periodo {start_date} → {end_date}")
 
     df_raw = df_raw[["Open", "High", "Low", "Close", "Volume"]]
-    df = calculate_all_indicators(df_raw.copy())
+    df     = calculate_all_indicators(df_raw.copy()).dropna()
 
     if len(df) < min_rows + target_horizon:
         raise ValueError(
@@ -121,31 +189,56 @@ def run_backtest(
 
     logger.info("Datos cargados: %d filas tras indicadores", len(df))
 
+    # ── Cargar modelos ensemble ────────────────────────────────────────────────
+    use_ensemble = True
+    lstm_long = xgb_model = lstm_short = None
+    try:
+        lstm_long, xgb_model, lstm_short = _load_ensemble_models(ticker)
+    except (FileNotFoundError, Exception) as e:
+        logger.warning("Modelos no disponibles (%s) — usando RSI+Bollinger como fallback", e)
+        use_ensemble = False
+
+    # ── Preparar ventanas para predicción batch ────────────────────────────────
+    n_bars = len(df) - window - target_horizon
+    if use_ensemble:
+        logger.info("Preparando %d ventanas para predicción batch...", n_bars)
+        X_all = _build_windows(df, window, features, n_bars)
+
+        from src.models.ensemble import ensemble_predict_batch
+        probs_up = ensemble_predict_batch(lstm_long, xgb_model, X_all, lstm_short=lstm_short)
+        logger.info("Predicciones ensemble generadas (%d barras)", len(probs_up))
+
+    # ── Loop de backtest ───────────────────────────────────────────────────────
     trades: list[dict] = []
     signal_counts: dict[str, int] = {
         "COMPRA_FUERTE": 0, "COMPRA": 0, "ESPERA": 0, "VENDE": 0, "VENDE_FUERTE": 0
     }
-    correct_trades  = 0
-    trade_returns   = []
+    correct_trades = 0
+    trade_returns  = []
 
-    # Iterar: dejamos target_horizon barras al final para poder evaluar
-    for i in range(window, len(df) - target_horizon):
-        row         = df.iloc[i]
-        future_row  = df.iloc[i + target_horizon]
+    # El primer bar evaluable es `window`; el último es `len(df) - target_horizon - 1`
+    for bar_idx in range(n_bars):
+        df_i   = window + bar_idx
+        row    = df.iloc[df_i]
+        future = df.iloc[df_i + target_horizon]
 
-        current_price = float(row["Close"])
-        future_price  = float(future_row["Close"])
-        rsi           = float(row["RSI"])
-        bb_upper      = float(row["BB_upper"])
-        bb_lower      = float(row["BB_lower"])
-
-        signal, reason = _apply_signal_rules(current_price, rsi, bb_upper, bb_lower)
-        signal_counts[signal] = signal_counts.get(signal, 0) + 1
-
+        current_price     = float(row["Close"])
+        future_price      = float(future["Close"])
+        rsi               = float(row["RSI"])
+        bb_upper          = float(row["BB_upper"])
+        bb_lower          = float(row["BB_lower"])
         actual_return_pct = (future_price - current_price) / current_price * 100
 
-        # Hit: ¿subió ≥ target_min_pct en el horizonte?
+        if use_ensemble:
+            prob_up = float(probs_up[bar_idx])
+            signal, reason = _ensemble_signal(prob_up, rsi, bb_upper, bb_lower, current_price)
+        else:
+            prob_up = None
+            signal, reason = _apply_signal_rules(current_price, rsi, bb_upper, bb_lower)
+
+        signal_counts[signal] = signal_counts.get(signal, 0) + 1
         went_up = actual_return_pct >= target_min_pct * 100
+
         if signal in BUY_SIGNALS:
             is_correct   = went_up
             trade_return = actual_return_pct
@@ -153,7 +246,7 @@ def run_backtest(
             is_correct   = not went_up
             trade_return = -actual_return_pct
         else:
-            is_correct   = None    # ESPERA: excluido del hit rate
+            is_correct   = None
             trade_return = 0.0
 
         if signal in ACTIONABLE:
@@ -162,18 +255,19 @@ def run_backtest(
             trade_returns.append(trade_return)
 
         trade_record = {
-            "date":            df.index[i].strftime("%Y-%m-%d"),
-            "ticker":          ticker,
-            "current_price":   current_price,
-            "future_price":    future_price,
-            "actual_return":   round(actual_return_pct, 4),
-            "rsi":             round(rsi, 2),
-            "bb_upper":        round(bb_upper, 2),
-            "bb_lower":        round(bb_lower, 2),
-            "signal":          signal,
-            "reason":          reason,
-            "is_correct":      is_correct,
-            "trade_return":    round(trade_return, 4),
+            "date":          df.index[df_i].strftime("%Y-%m-%d"),
+            "ticker":        ticker,
+            "current_price": current_price,
+            "future_price":  future_price,
+            "actual_return": round(actual_return_pct, 4),
+            "prob_up":       round(prob_up, 4) if prob_up is not None else None,
+            "rsi":           round(rsi, 2),
+            "bb_upper":      round(bb_upper, 2),
+            "bb_lower":      round(bb_lower, 2),
+            "signal":        signal,
+            "reason":        reason,
+            "is_correct":    is_correct,
+            "trade_return":  round(trade_return, 4),
         }
         trades.append(trade_record)
 
@@ -191,32 +285,32 @@ def run_backtest(
             )
 
     # ── Métricas ───────────────────────────────────────────────────────────────
-    actionable_n  = len(trade_returns)
-    hit_rate      = (correct_trades / actionable_n * 100) if actionable_n else 0.0
-    avg_return    = (sum(trade_returns) / actionable_n)   if actionable_n else 0.0
-    total_return  = sum(trade_returns)
-    max_dd        = _max_drawdown(trade_returns)          if trade_returns else 0.0
-    sharpe        = _sharpe(trade_returns)
+    actionable_n = len(trade_returns)
+    hit_rate     = (correct_trades / actionable_n * 100) if actionable_n else 0.0
+    avg_return   = (sum(trade_returns) / actionable_n)   if actionable_n else 0.0
+    total_return = sum(trade_returns)
+    max_dd       = _max_drawdown(trade_returns) if trade_returns else 0.0
+    sharpe       = _sharpe(trade_returns)
 
-    # Benchmark buy-and-hold del mismo periodo
-    bh_start      = float(df["Close"].iloc[window])
-    bh_end        = float(df["Close"].iloc[-target_horizon - 1])
-    buy_hold_ret  = (bh_end - bh_start) / bh_start * 100
+    bh_start     = float(df["Close"].iloc[window])
+    bh_end       = float(df["Close"].iloc[-target_horizon - 1])
+    buy_hold_ret = (bh_end - bh_start) / bh_start * 100
 
     summary = {
-        "ticker":             ticker,
-        "period":             f"{start_date} → {end_date}",
-        "total_signals":      len(trades),
-        "actionable_signals": actionable_n,
-        "signals_breakdown":  signal_counts,
-        "correct_signals":    correct_trades,
-        "hit_rate_pct":       round(hit_rate, 2),
-        "avg_return_pct":     round(avg_return, 4),
-        "total_return_pct":   round(total_return, 4),
-        "max_drawdown_pct":   round(max_dd, 2),
-        "sharpe_ratio":       round(sharpe, 3),
+        "ticker":              ticker,
+        "period":              f"{start_date} → {end_date}",
+        "mode":                "ensemble" if use_ensemble else "rsi_bollinger",
+        "total_signals":       len(trades),
+        "actionable_signals":  actionable_n,
+        "signals_breakdown":   signal_counts,
+        "correct_signals":     correct_trades,
+        "hit_rate_pct":        round(hit_rate, 2),
+        "avg_return_pct":      round(avg_return, 4),
+        "total_return_pct":    round(total_return, 4),
+        "max_drawdown_pct":    round(max_dd, 2),
+        "sharpe_ratio":        round(sharpe, 3),
         "buy_hold_return_pct": round(buy_hold_ret, 2),
-        "trades":             trades,
+        "trades":              trades,
     }
 
     _log_summary(summary)
@@ -226,7 +320,7 @@ def run_backtest(
 def _log_summary(s: dict) -> None:
     bd = s["signals_breakdown"]
     logger.info(
-        "Backtest completado | %s | %s\n"
+        "Backtest completado | %s | %s | modo=%s\n"
         "  Señales accionables : %d  (CF=%d C=%d V=%d VF=%d ESPERA=%d)\n"
         "  Hit rate            : %.1f%%\n"
         "  Retorno medio       : %+.2f%%\n"
@@ -234,7 +328,7 @@ def _log_summary(s: dict) -> None:
         "  Max drawdown        : %.2f%%\n"
         "  Sharpe ratio        : %.3f\n"
         "  Buy & Hold          : %+.2f%%",
-        s["ticker"], s["period"],
+        s["ticker"], s["period"], s["mode"],
         s["actionable_signals"],
         bd.get("COMPRA_FUERTE", 0), bd.get("COMPRA", 0),
         bd.get("VENDE", 0), bd.get("VENDE_FUERTE", 0), bd.get("ESPERA", 0),
