@@ -188,7 +188,7 @@ def cmd_signal(args: argparse.Namespace) -> None:
     from src.agent.signal_generator import generate_signal
     from src.database.signal_store import save_signal
 
-    signal, predicted_price, current_price = generate_signal()
+    signal, prob_up, current_price = generate_signal()
 
     # Persistir en la base de datos
     save_signal(
@@ -196,7 +196,7 @@ def cmd_signal(args: argparse.Namespace) -> None:
         current_price=current_price,
         signal=signal,
         reason="Señal combinada LSTM + RSI + Bollinger",
-        predicted_price=predicted_price,
+        predicted_price=prob_up,
         source="live",
     )
 

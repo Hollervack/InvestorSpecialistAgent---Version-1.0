@@ -44,12 +44,12 @@ def evaluate_pending_signals(ticker: str) -> list[dict]:
     evaluated = []
     for sig in pending:
         sig_ts    = pd.Timestamp(sig["timestamp"])
-        target_dt = (sig_ts + pd.Timedelta(days=target_horizon)).date()
+        target_date = (sig_ts + pd.Timedelta(days=target_horizon)).date()
 
-        future = hist[hist.index.normalize().date >= target_dt]
+        future = hist[hist.index.normalize().tz_localize(None).date >= target_date]
         if future.empty:
             logger.debug("Aún no hay precio para evaluar señal id=%d (fecha objetivo: %s)",
-                         sig["id"], target_dt)
+                         sig["id"], target_date)
             continue
 
         outcome_price     = float(future["Close"].iloc[0])

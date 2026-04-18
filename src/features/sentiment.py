@@ -259,17 +259,21 @@ def _fetch_current_composite(ticker: str) -> float:
     reddit_score     = _score_texts(reddit_texts)
     stocktwits_score = _fetch_stocktwits_score(ticker)
 
+    w_news       = float(_sentiment_cfg("news_weight",       0.50))
+    w_reddit     = float(_sentiment_cfg("reddit_weight",     0.30))
+    w_stocktwits = float(_sentiment_cfg("stocktwits_weight", 0.20))
+
     raw_scores: list[float] = []
     raw_weights: list[float] = []
 
     if news_texts:
         raw_scores.append(news_score)
-        raw_weights.append(0.50)
+        raw_weights.append(w_news)
     if reddit_texts:
         raw_scores.append(reddit_score)
-        raw_weights.append(0.30)
+        raw_weights.append(w_reddit)
     raw_scores.append(stocktwits_score)
-    raw_weights.append(0.20)
+    raw_weights.append(w_stocktwits)
 
     total_w   = sum(raw_weights)
     composite = sum(s * w for s, w in zip(raw_scores, raw_weights)) / total_w
@@ -287,7 +291,11 @@ def _fetch_current_composite(ticker: str) -> float:
 
 # ── API principal ──────────────────────────────────────────────────────────────
 
-_HISTORY_CUTOFF_DAYS = 30
+def _sentiment_cfg(key: str, default):
+    try:
+        return get("sentiment", key)
+    except Exception:
+        return default
 
 
 def get_daily_sentiment(ticker: str, date: str | None = None) -> float:
@@ -301,7 +309,8 @@ def get_daily_sentiment(ticker: str, date: str | None = None) -> float:
     if date is None:
         date = datetime.today().strftime("%Y-%m-%d")
 
-    cutoff = (datetime.today() - timedelta(days=_HISTORY_CUTOFF_DAYS)).strftime("%Y-%m-%d")
+    cutoff_days = int(_sentiment_cfg("history_cutoff_days", 30))
+    cutoff = (datetime.today() - timedelta(days=cutoff_days)).strftime("%Y-%m-%d")
     conn   = _get_conn()
 
     cached = _cache_get(conn, ticker, date, "composite")
@@ -329,9 +338,10 @@ def build_sentiment_history(ticker: str, dates: pd.DatetimeIndex) -> pd.Series:
     (las APIs no tienen datos históricos por día, solo datos actuales).
     Fechas históricas (> history_cutoff_days) → 0.0 sin red call.
     """
-    conn   = _get_conn()
-    cutoff = (datetime.today() - timedelta(days=_HISTORY_CUTOFF_DAYS)).strftime("%Y-%m-%d")
-    today  = datetime.today().strftime("%Y-%m-%d")
+    conn        = _get_conn()
+    cutoff_days = int(_sentiment_cfg("history_cutoff_days", 30))
+    cutoff      = (datetime.today() - timedelta(days=cutoff_days)).strftime("%Y-%m-%d")
+    today       = datetime.today().strftime("%Y-%m-%d")
     scores: dict = {}
     recent_uncached: list = []
 
