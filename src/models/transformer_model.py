@@ -61,10 +61,7 @@ class StockTransformer(nn.Module):
         self.encoder = nn.TransformerEncoder(
             encoder_layer, num_layers=n_layers, enable_nested_tensor=False
         )
-        self.head = nn.Sequential(
-            nn.Linear(d_model, 1),
-            nn.Sigmoid(),
-        )
+        self.head = nn.Linear(d_model, 1)  # devuelve logits; sigmoid en inferencia
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # x: (batch, seq_len, n_features)
@@ -96,7 +93,8 @@ class TransformerWrapper:
         self.model.eval()
         tensor = torch.from_numpy(X.astype(np.float32)).to(self.device)
         with torch.no_grad():
-            probs = self.model(tensor).cpu().numpy()
+            logits = self.model(tensor)
+            probs  = torch.sigmoid(logits).cpu().numpy()
         return probs.reshape(-1, 1)   # (n, 1) — igual que Keras model.predict()
 
     def save(self, path: str) -> None:
@@ -241,11 +239,18 @@ def train_transformer(
         drop_last=False,
     )
 
+    # pos_weight corrige el sesgo hacia la clase mayoritaria ("baja").
+    # Ejemplo: 41% up → pos_weight ≈ 1.44 → el modelo penaliza más los FN de subida.
+    pct_up    = float(y_train.mean())
+    pos_w     = torch.tensor([(1.0 - pct_up) / max(pct_up, 1e-6)], dtype=torch.float32).to(device)
+    criterion = nn.BCEWithLogitsLoss(pos_weight=pos_w)
+
     optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=1e-5)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer, mode="min", factor=0.5, patience=10,
+    # CosineAnnealingWarmRestarts: LR oscila entre lr y ~0, con reinicios cada T_0 epochs.
+    # Ayuda a escapar mínimos locales mejor que ReduceLROnPlateau en datasets pequeños.
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(
+        optimizer, T_0=50, T_mult=2, eta_min=lr * 0.01,
     )
-    criterion = nn.BCELoss()
 
     best_val_loss = float("inf")
     best_state    = None
@@ -274,11 +279,12 @@ def train_transformer(
         # ── Validation ────────────────────────────────────────────────────────
         model.eval()
         with torch.no_grad():
-            val_preds = model(X_te.to(device))
-            val_loss  = criterion(val_preds, y_te.to(device)).item()
-            val_acc   = ((val_preds.cpu() >= 0.5).float() == y_te).float().mean().item()
+            val_logits = model(X_te.to(device))
+            val_loss   = criterion(val_logits, y_te.to(device)).item()
+            val_probs  = torch.sigmoid(val_logits).cpu()
+            val_acc    = ((val_probs >= 0.5).float() == y_te).float().mean().item()
 
-        scheduler.step(val_loss)
+        scheduler.step(epoch - 1)  # CosineAnnealingWarmRestarts usa el epoch como paso
 
         # ── Early stopping ────────────────────────────────────────────────────
         if val_loss < best_val_loss:
