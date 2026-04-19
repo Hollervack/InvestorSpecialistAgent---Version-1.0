@@ -14,3 +14,15 @@ streamlit==1.45.0
 tensorflow==2.16.2
 xgboost==2.1.4
 yfinance==1.2.1
+# Fase 4 — Sentiment
+transformers==5.5.4
+tokenizers==0.22.2
+safetensors==0.7.0
+huggingface-hub==1.11.0
+torch==2.11.0
+filelock==3.28.0
+fsspec==2026.3.0
+regex==2026.4.4
+# Fase C — Sentiment histórico
+nltk==3.9.1
+datasets==3.5.1

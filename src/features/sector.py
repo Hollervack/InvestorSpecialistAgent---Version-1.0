@@ -70,8 +70,8 @@ def add_sector_features(df: pd.DataFrame) -> pd.DataFrame:
         xlc_raw  = yf.Ticker(SECTOR_ETF).history(start=start, end=end)["Close"]
         meta_raw = yf.Ticker(COMPETITOR).history(start=start, end=end)["Close"]
 
-        xlc  = _strip_tz(xlc_raw).reindex(df.index, method="ffill")
-        meta = _strip_tz(meta_raw).reindex(df.index, method="ffill")
+        xlc  = _strip_tz(xlc_raw).reindex(df.index).ffill()
+        meta = _strip_tz(meta_raw).reindex(df.index).ffill()
 
         # XLC daily return y alpha vs sector
         xlc_ret            = xlc.pct_change(1)

@@ -13,10 +13,20 @@ from src.features.indicators import (
 
 
 def _make_df(n: int = 50, seed: int = 42) -> pd.DataFrame:
-    """Crea un DataFrame de precios sintéticos para los tests."""
-    rng = np.random.default_rng(seed)
+    """Crea un DataFrame OHLCV con DatetimeIndex para los tests."""
+    rng   = np.random.default_rng(seed)
     close = 100 + np.cumsum(rng.normal(0, 1, n))
-    return pd.DataFrame({"Close": close, "Volume": rng.integers(1_000, 10_000, n)})
+    index = pd.date_range("2022-01-01", periods=n, freq="B")
+    return pd.DataFrame(
+        {
+            "Open":   close * rng.uniform(0.98, 1.00, n),
+            "High":   close * rng.uniform(1.00, 1.02, n),
+            "Low":    close * rng.uniform(0.97, 0.99, n),
+            "Close":  close,
+            "Volume": rng.integers(1_000, 10_000, n),
+        },
+        index=index,
+    )
 
 
 # ── RSI ────────────────────────────────────────────────────────────────────────

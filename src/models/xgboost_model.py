@@ -100,7 +100,7 @@ def train_xgboost(
         eval_metric="logloss",
         early_stopping_rounds=30,
         random_state=42,
-        n_jobs=-1,
+        n_jobs=1,       # evita conflicto de threads OpenMP con PyTorch/TF Metal en Apple Silicon
     )
 
     logger.info(

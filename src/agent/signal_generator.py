@@ -204,5 +204,68 @@ def generate_signal():
     return signal, prob_up, current_price
 
 
+def check_urgent_threshold() -> tuple[bool, float, str]:
+    """
+    Ejecuta la predicción del ensemble y comprueba si se superan los umbrales urgentes.
+    No envía Telegram — el llamador decide si enviar según lógica de deduplicación.
+    Retorna (triggered, prob_up, signal_str).
+    """
+    ticker_symbol  = get("data", "ticker")
+    urgent_high    = get("scheduler", "urgent_high")  or 0.75
+    urgent_low     = get("scheduler", "urgent_low")   or 0.25
+    target_horizon = get("model", "target_horizon")
+    target_min_pct = get("model", "target_min_pct")
+
+    df = get_fresh_data()
+    X, _ = prepare_latest_window(df)
+    current_price = df["Close"].iloc[-1]
+
+    model_path = get_latest_model_path(ticker_symbol)
+    try:
+        model = load_model(model_path)
+    except Exception as e:
+        logger.error("check_urgent: no se pudo cargar modelo: %s", e)
+        return False, 0.5, "ESPERA"
+
+    try:
+        from src.models.xgboost_model import load_xgboost
+        from src.models.ensemble import ensemble_predict
+        xgb_model  = load_xgboost(ticker_symbol)
+        lstm_short = None
+        short_path = get_latest_short_model_path(ticker_symbol)
+        if short_path:
+            try:
+                lstm_short = load_model(short_path)
+            except Exception:
+                pass
+        prob_up = ensemble_predict(model, xgb_model, X, lstm_short=lstm_short)
+    except FileNotFoundError:
+        prob_up = float(model.predict(X, verbose=0)[0, 0])
+
+    logger.info("check_urgent: ticker=%s prob_up=%.1f%% precio=%.2f", ticker_symbol, prob_up * 100, current_price)
+
+    if prob_up >= urgent_high:
+        signal = "COMPRA_FUERTE"
+    elif prob_up <= urgent_low:
+        signal = "VENDE_FUERTE"
+    else:
+        return False, prob_up, "ESPERA"
+
+    filled  = round(prob_up * 10)
+    bar     = "█" * filled + "░" * (10 - filled)
+    icon    = "🟢🟢" if signal == "COMPRA_FUERTE" else "🔴🔴"
+    direction = "alcista" if signal == "COMPRA_FUERTE" else "bajista"
+    message = (
+        f"⚡ <b>ALERTA URGENTE — {ticker_symbol}</b>\n\n"
+        f"💰 Precio: <b>${current_price:.2f}</b>\n"
+        f"📈 Prob. +{target_min_pct:.0%} en {target_horizon}d: <b>{prob_up:.0%}</b>\n"
+        f"📉 Confianza: <code>[{bar}]</code>\n\n"
+        f"🎯 Señal: <b>{icon} {signal}</b>\n"
+        f"📝 Umbral urgente {direction} superado ({prob_up:.0%})"
+    )
+    send_telegram_message(message)
+    return True, prob_up, signal
+
+
 if __name__ == "__main__":
     generate_signal()

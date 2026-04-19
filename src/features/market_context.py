@@ -87,8 +87,8 @@ def add_market_context(df: pd.DataFrame) -> pd.DataFrame:
         spx_raw = yf.Ticker("^GSPC").history(start=start, end=end)["Close"]
         vix_raw = yf.Ticker("^VIX").history(start=start, end=end)["Close"]
 
-        spx = _strip_tz(spx_raw).reindex(df.index, method="ffill")
-        vix = _strip_tz(vix_raw).reindex(df.index, method="ffill")
+        spx = _strip_tz(spx_raw).reindex(df.index).ffill()
+        vix = _strip_tz(vix_raw).reindex(df.index).ffill()
 
         if spx.isna().all() or vix.isna().all():
             logger.warning("SPX o VIX vacíos tras alinear con el índice — omitiendo contexto.")

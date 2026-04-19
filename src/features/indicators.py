@@ -80,6 +80,8 @@ def calculate_all_indicators(df: pd.DataFrame) -> pd.DataFrame:
     from src.features.earnings import add_earnings_features
     from src.features.sector import add_sector_features
 
+    from src.features.sentiment import add_sentiment_features
+
     df = calculate_rsi(df)
     df = calculate_bollinger_bands(df)
     df = calculate_elliott_features(df)
@@ -88,6 +90,7 @@ def calculate_all_indicators(df: pd.DataFrame) -> pd.DataFrame:
     df = add_regime_features(df)
     df = add_earnings_features(df)
     df = add_sector_features(df)
+    df = add_sentiment_features(df)
 
     before = len(df)
     df = df.dropna()

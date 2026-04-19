@@ -215,6 +215,8 @@ __marimo__/
 # Datos descargados y generados
 data/raw/
 data/processed/
+data/*.csv
+data/kaggle_extracted/
 
 # Base de datos de señales (generada en tiempo de ejecución)
 data/signals.db

@@ -31,43 +31,71 @@ def _make_indicator_df(n: int = 80) -> pd.DataFrame:
 
 # ── prepare_latest_window ─────────────────────────────────────────────────────
 
+_FIXTURE_FEATURES = ["Open", "High", "Low", "Close", "Volume", "RSI", "BB_upper", "BB_lower", "MA20"]
+
+
 class TestPrepareLatestWindow:
     def test_output_shape(self):
         df = _make_indicator_df(80)
-        X, scaler = prepare_latest_window(df, window=60)
-        assert X.shape == (1, 60, 6), f"Shape inesperado: {X.shape}"
+        with patch("src.agent.signal_generator.get") as mock_get:
+            mock_get.side_effect = lambda *a: (
+                60 if a == ("model", "window") else _FIXTURE_FEATURES
+            )
+            X, scaler = prepare_latest_window(df, window=60)
+        n_features = len(_FIXTURE_FEATURES)
+        assert X.shape == (1, 60, n_features), f"Shape inesperado: {X.shape}"
 
     def test_values_scaled_between_0_and_1(self):
         df = _make_indicator_df(80)
-        X, _ = prepare_latest_window(df, window=60)
+        with patch("src.agent.signal_generator.get") as mock_get:
+            mock_get.side_effect = lambda *a: (
+                60 if a == ("model", "window") else _FIXTURE_FEATURES
+            )
+            X, _ = prepare_latest_window(df, window=60)
         assert X.min() >= 0.0
         assert X.max() <= 1.0
 
     def test_scaler_returned(self):
         from sklearn.preprocessing import MinMaxScaler
         df = _make_indicator_df(80)
-        _, scaler = prepare_latest_window(df, window=60)
+        with patch("src.agent.signal_generator.get") as mock_get:
+            mock_get.side_effect = lambda *a: (
+                60 if a == ("model", "window") else _FIXTURE_FEATURES
+            )
+            _, scaler = prepare_latest_window(df, window=60)
         assert isinstance(scaler, MinMaxScaler)
 
 
 # ── get_fresh_data ─────────────────────────────────────────────────────────────
 
-class TestGetFreshData:
-    def _make_raw_df(self, n: int = 80) -> pd.DataFrame:
-        rng = np.random.default_rng(1)
-        close = 150 + np.cumsum(rng.normal(0, 1, n))
-        return pd.DataFrame({
-            "Open":   close * 0.99,
-            "High":   close * 1.01,
-            "Low":    close * 0.98,
-            "Close":  close,
-            "Volume": rng.integers(100_000, 500_000, n),
-        })
+def _make_processed_sg(n: int = 80, seed: int = 1) -> pd.DataFrame:
+    """DataFrame con indicadores ya calculados y DatetimeIndex para signal_generator tests."""
+    rng   = np.random.default_rng(seed)
+    close = 150 + np.cumsum(rng.normal(0, 1, n))
+    idx   = pd.date_range("2022-01-01", periods=n, freq="B")
+    return pd.DataFrame(
+        {
+            "Open":     close * 0.99,
+            "High":     close * 1.01,
+            "Low":      close * 0.98,
+            "Close":    close,
+            "Volume":   rng.integers(100_000, 500_000, n),
+            "RSI":      rng.uniform(30, 70, n),
+            "BB_upper": close + 5,
+            "BB_lower": close - 5,
+            "MA20":     close,
+        },
+        index=idx,
+    )
 
+
+class TestGetFreshData:
+    @patch("src.agent.signal_generator.calculate_all_indicators")
     @patch("src.agent.signal_generator.yf.Ticker")
-    def test_returns_dataframe_with_indicators(self, mock_ticker):
-        raw_df = self._make_raw_df(80)
+    def test_returns_dataframe_with_indicators(self, mock_ticker, mock_calc):
+        raw_df = _make_processed_sg(80)
         mock_ticker.return_value.history.return_value = raw_df
+        mock_calc.return_value = _make_processed_sg(80)
 
         result = get_fresh_data(window=60)
 
@@ -82,10 +110,11 @@ class TestGetFreshData:
         with pytest.raises(ValueError, match="No se obtuvieron datos"):
             get_fresh_data(window=60)
 
+    @patch("src.agent.signal_generator.calculate_all_indicators")
     @patch("src.agent.signal_generator.yf.Ticker")
-    def test_raises_when_insufficient_rows(self, mock_ticker):
-        raw_df = self._make_raw_df(25)  # muy pocas filas tras indicadores
-        mock_ticker.return_value.history.return_value = raw_df
+    def test_raises_when_insufficient_rows(self, mock_ticker, mock_calc):
+        mock_ticker.return_value.history.return_value = _make_processed_sg(10)
+        mock_calc.return_value = _make_processed_sg(10)  # muy pocas para window=60
 
         with pytest.raises(ValueError):
             get_fresh_data(window=60)

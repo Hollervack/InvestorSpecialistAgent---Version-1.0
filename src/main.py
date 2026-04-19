@@ -188,7 +188,7 @@ def cmd_signal(args: argparse.Namespace) -> None:
     from src.agent.signal_generator import generate_signal
     from src.database.signal_store import save_signal
 
-    signal, predicted_price, current_price = generate_signal()
+    signal, prob_up, current_price = generate_signal()
 
     # Persistir en la base de datos
     save_signal(
@@ -196,7 +196,7 @@ def cmd_signal(args: argparse.Namespace) -> None:
         current_price=current_price,
         signal=signal,
         reason="Señal combinada LSTM + RSI + Bollinger",
-        predicted_price=predicted_price,
+        predicted_price=prob_up,
         source="live",
     )
 
@@ -213,10 +213,12 @@ def cmd_backtest(args: argparse.Namespace) -> None:
         save_to_db=not args.no_db,
     )
 
-    w  = 58
-    bd = summary["signals_breakdown"]
+    w    = 60
+    bd   = summary["signals_breakdown"]
+    mode = summary.get("mode", "ensemble")
     print("\n" + "=" * w)
     print(f"  BACKTEST  {summary['ticker']}  |  {summary['period']}")
+    print(f"  Modo: {mode}")
     print("=" * w)
     print(f"  Señales totales     : {summary['total_signals']}")
     print(f"    COMPRA_FUERTE : {bd.get('COMPRA_FUERTE', 0)}")
@@ -232,7 +234,58 @@ def cmd_backtest(args: argparse.Namespace) -> None:
     print(f"  Max drawdown        : {summary['max_drawdown_pct']:.2f}%")
     print(f"  Sharpe ratio        : {summary['sharpe_ratio']:.3f}")
     print(f"  Buy & Hold          : {summary['buy_hold_return_pct']:+.2f}%")
+    if mode != "ensemble":
+        print(f"\n  AVISO: modelos no disponibles — se usó RSI+Bollinger.")
+        print(f"  Para usar el ensemble entrena primero: python -m src.main train")
     print("=" * w + "\n")
+
+
+def cmd_simulate(args: argparse.Namespace) -> None:
+    ticker = _resolve_ticker(args.ticker)
+    logger.info("=== MODO SIMULATE | ticker=%s | capital=$%.0f ===", ticker, args.capital)
+
+    from src.backtesting.simulate import run_simulate
+    summary = run_simulate(
+        ticker=ticker,
+        start_date=args.start or None,
+        end_date=args.end or None,
+        initial_capital=args.capital,
+        commission_rate=args.commission / 100,
+    )
+
+    w = 60
+    delta = summary["final_capital"] - summary["initial_capital"]
+    sign  = "+" if delta >= 0 else ""
+    print("\n" + "=" * w)
+    print(f"  SIMULATE  {summary['ticker']}  |  {summary['period']}")
+    print(f"  Comisión: {summary['commission_rate_pct']:.2f}% por operación")
+    print("=" * w)
+    print(f"  Capital inicial   : ${summary['initial_capital']:>10.2f}")
+    print(f"  Capital final     : ${summary['final_capital']:>10.2f}  ({sign}{delta:+.2f})")
+    print(f"  Retorno total     : {summary['total_return_pct']:+.2f}%")
+    print("-" * w)
+    print(f"  Max drawdown      : {summary['max_drawdown_pct']:.2f}%")
+    print(f"  Sharpe ratio      : {summary['sharpe_ratio']:.3f}")
+    print(f"  Operaciones       : {summary['n_trades']}  "
+          f"(gana={summary['wins']}  pierde={summary['losses']}  "
+          f"win rate={summary['win_rate_pct']:.1f}%)")
+    print("-" * w)
+    print(f"  Buy & Hold        : {summary['buy_hold_return_pct']:+.2f}%  "
+          f"(${summary['buy_hold_capital']:.2f})")
+    bh_diff = summary["final_capital"] - summary["buy_hold_capital"]
+    print(f"  vs Buy & Hold     : {'+' if bh_diff >= 0 else ''}{bh_diff:.2f} USD")
+    print("=" * w)
+
+    if summary["trade_log"]:
+        print(f"\n  {'Fecha':>12}  {'Acción':>12}  {'%':>4}  {'Precio':>8}  {'PnL':>8}  {'Prob↑':>6}")
+        print(f"  {'-'*12}  {'-'*12}  {'-'*4}  {'-'*8}  {'-'*8}  {'-'*6}")
+        for t in summary["trade_log"]:
+            pnl_str  = f"{t['pnl']:+.2f}"    if "pnl"    in t else "       "
+            prob_str = f"{t['prob_up']:.2f}"  if t.get("prob_up") is not None else "  — "
+            frac_str = f"{int(t.get('fraction', 1.0) * 100)}%"
+            print(f"  {t['date']:>12}  {t['action']:>12}  {frac_str:>4}  ${t['price']:>7.2f}  "
+                  f"{pnl_str:>8}  {prob_str:>6}")
+    print()
 
 
 def cmd_history(args: argparse.Namespace) -> None:
@@ -355,6 +408,139 @@ def cmd_shap(args: argparse.Namespace) -> None:
     print(f"\nPlot guardado en: {result['plot_path']}\n")
 
 
+def cmd_download_sentiment_data(args: argparse.Namespace) -> None:
+    """
+    Descarga datasets de noticias financieras históricas y los fusiona.
+
+    Fuentes:
+      - HuggingFace (automático, sin cuenta): ashraq/financial-news-articles ~306k artículos Reuters
+      - Kaggle (opcional, requiere ~/.kaggle/kaggle.json): ~2.7M titulares con ticker
+
+    Tras la descarga ejecuta automáticamente build-sentiment sobre el CSV fusionado.
+    """
+    from pathlib import Path
+    from src.features.sentiment_downloader import download_and_merge, _kaggle_token_exists
+
+    output_dir  = Path(args.output_dir)
+    merged_path = output_dir / "sentiment_news_merged.csv"
+
+    kaggle_available = _kaggle_token_exists()
+    print("\n=== DOWNLOAD-SENTIMENT-DATA ===")
+    print(f"  HuggingFace (ashraq ~1.8M + Bloomberg/Reuters): siempre")
+    print(f"  Kaggle (Stock News ~2.7M)    : {'disponible ✓' if kaggle_available else 'no configurado (omitido)'}")
+    if not kaggle_available:
+        print(
+            "\n  Para habilitar Kaggle:\n"
+            "    1. Cuenta gratuita en kaggle.com\n"
+            "    2. Account → Settings → API → Create New Token\n"
+            "    3. mv ~/Downloads/kaggle.json ~/.kaggle/kaggle.json\n"
+            "    4. chmod 600 ~/.kaggle/kaggle.json && pip install kaggle\n"
+            "    5. Vuelve a ejecutar este comando"
+        )
+    print()
+
+    try:
+        merged_path = download_and_merge(
+            output_dir=output_dir,
+            merged_path=merged_path,
+            skip_hf=args.skip_hf,
+            skip_kaggle=args.skip_kaggle,
+        )
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}")
+        return
+
+    print(f"\n  Dataset fusionado guardado en: {merged_path}")
+
+    if args.no_build:
+        print("  (--no-build activo: omitiendo build-sentiment)\n")
+        return
+
+    # Ejecutar build-sentiment automáticamente sobre el CSV fusionado
+    tickers = [t.upper() for t in args.tickers] if args.tickers else [get("data", "ticker").upper()]
+    print(f"\n  Ejecutando build-sentiment para: {', '.join(tickers)}…")
+
+    build_args = argparse.Namespace(
+        dataset=str(merged_path),
+        tickers=tickers,
+        date_col="date",
+        text_col="title",
+        ticker_col="ticker",
+        finbert=args.finbert,
+        overwrite=False,
+    )
+    cmd_build_sentiment(build_args)
+
+
+def cmd_build_sentiment(args: argparse.Namespace) -> None:
+    """Procesa un dataset CSV de noticias y rellena el caché de sentiment histórico."""
+    from src.features.sentiment_historical import populate_historical_cache, get_cache_coverage
+    from src.utils.config import get
+
+    tickers = [t.upper() for t in args.tickers] if args.tickers else [get("data", "ticker").upper()]
+
+    # Si no se especifica dataset, intentar leerlo del config
+    csv_path = args.dataset
+    if not csv_path:
+        try:
+            csv_path = get("sentiment", "historical_dataset_path")
+        except Exception:
+            pass
+    if not csv_path:
+        print("ERROR: especifica la ruta al CSV con --dataset <path>\n"
+              "  Ejemplo: python -m src.main build-sentiment --dataset data/news.csv\n"
+              "\nDatasets recomendados (Kaggle, gratuitos):\n"
+              "  - Massive Stock News: kaggle.com/datasets/miguelaenlle/massive-stock-news-analysis-eb-investor-sentiment\n"
+              "  - All the News:       kaggle.com/datasets/snapcrack/all-the-news\n"
+              "  - Financial News NLP: kaggle.com/datasets/ankurzing/sentiment-analysis-for-financial-news\n")
+        return
+
+    date_col   = args.date_col   or _sentiment_cfg_main("historical_date_col",   "date")  or "date"
+    text_col   = args.text_col   or _sentiment_cfg_main("historical_text_col",   "title") or "title"
+    ticker_col = args.ticker_col or _sentiment_cfg_main("historical_ticker_col", None)
+    use_finbert = args.finbert
+
+    scorer = "FinBERT" if use_finbert else "VADER"
+    print(f"\nProcesando dataset: {csv_path}")
+    print(f"Tickers: {', '.join(tickers)}  |  Scorer: {scorer}")
+    print(f"Columnas — fecha: '{date_col}'  texto: '{text_col}'"
+          + (f"  ticker: '{ticker_col}'" if ticker_col else "") + "\n")
+
+    results = populate_historical_cache(
+        csv_path=csv_path,
+        tickers=tickers,
+        date_col=date_col,
+        text_col=text_col,
+        ticker_col=ticker_col or None,
+        use_finbert=use_finbert,
+        overwrite=args.overwrite,
+    )
+
+    w = 55
+    print(f"\n{'=' * w}")
+    print(f"  BUILD-SENTIMENT — resumen")
+    print(f"{'=' * w}")
+    for ticker, n_days in results.items():
+        cov = get_cache_coverage(ticker)
+        if n_days > 0:
+            print(f"  {ticker:<6}  {n_days:>5} días insertados  "
+                  f"({cov['date_min']} → {cov['date_max']})  "
+                  f"score medio: {cov['mean_score']:+.3f}")
+        else:
+            print(f"  {ticker:<6}  0 días — ticker no encontrado en el dataset")
+    print(f"{'=' * w}")
+    total = sum(results.values())
+    print(f"\nTotal: {total} entradas añadidas al caché de sentiment.")
+    print("Ahora puedes reentrenar: python -m src.main train\n")
+
+
+def _sentiment_cfg_main(key: str, default):
+    try:
+        return get("sentiment", key)
+    except Exception:
+        return default
+
+
 def cmd_performance(args: argparse.Namespace) -> None:
     """Muestra el rendimiento histórico de las señales en producción."""
     ticker = _resolve_ticker(args.ticker)
@@ -438,16 +624,31 @@ def cmd_tune(args: argparse.Namespace) -> None:
 def cmd_schedule(args: argparse.Namespace) -> None:
     import schedule
     import time
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
 
-    ticker   = _resolve_ticker(args.ticker)
-    run_time = get("scheduler", "run_time")
+    ticker      = _resolve_ticker(args.ticker)
+    run_time    = get("scheduler", "run_time")
+    check_min   = get("scheduler", "check_interval_min") or 30
+    cooldown_h  = get("scheduler", "urgent_cooldown_hours") or 2
 
-    # Acepta tanto un string único ("15:30") como una lista (["09:30", "15:30"])
     run_times = [run_time] if isinstance(run_time, str) else list(run_time)
 
     logger.info("=== MODO SCHEDULE | ticker=%s | horas=%s ===", ticker, run_times)
-    print(f"Scheduler activo — ejecutará la señal de {ticker} a las: {', '.join(run_times)}")
+    print(f"Scheduler activo — señal de {ticker} a las: {', '.join(run_times)}")
+    print(f"Monitoreo urgente: cada {check_min} min en horario de mercado (9:30–16:00 ET)")
     print("Pulsa Ctrl+C para detener.\n")
+
+    # Estado de deduplicación para alertas urgentes (en memoria, solo esta sesión)
+    _urgent: dict = {"last_signal": None, "last_ts": None}
+
+    def _is_market_hours() -> bool:
+        now_et = datetime.now(ZoneInfo("America/New_York"))
+        if now_et.weekday() >= 5:
+            return False
+        open_  = now_et.replace(hour=9,  minute=30, second=0, microsecond=0)
+        close_ = now_et.replace(hour=16, minute=0,  second=0, microsecond=0)
+        return open_ <= now_et <= close_
 
     def _job():
         logger.info("Scheduler: ejecutando señal para %s", ticker)
@@ -457,9 +658,42 @@ def cmd_schedule(args: argparse.Namespace) -> None:
         except Exception as e:
             logger.error("Error durante la ejecución programada: %s", e)
 
+    def _urgent_check():
+        if not _is_market_hours():
+            return
+        logger.info("Scheduler: check urgente para %s", ticker)
+
+        # Resolver ticker en config para que signal_generator lo use
+        from src.utils import config as cfg_module
+        cfg_module.load_config()["data"]["ticker"] = ticker
+
+        try:
+            from src.agent.signal_generator import check_urgent_threshold
+            triggered, prob_up, signal = check_urgent_threshold()
+        except Exception as e:
+            logger.error("Error en check urgente: %s", e)
+            return
+
+        if not triggered:
+            return
+
+        now = datetime.now()
+        last_ts     = _urgent["last_ts"]
+        last_signal = _urgent["last_signal"]
+        cooldown_ok = last_ts is None or (now - last_ts).total_seconds() / 3600 >= cooldown_h
+        signal_changed = signal != last_signal
+
+        if signal_changed or cooldown_ok:
+            _urgent["last_signal"] = signal
+            _urgent["last_ts"]     = now
+            logger.info("Alerta urgente enviada: %s prob_up=%.1f%%", signal, prob_up * 100)
+
     for hora in run_times:
         schedule.every().day.at(hora).do(_job)
         logger.info("Programado: %s a las %s", ticker, hora)
+
+    schedule.every(check_min).minutes.do(_urgent_check)
+    logger.info("Check urgente programado cada %d min durante horario de mercado", check_min)
 
     while True:
         schedule.run_pending()
@@ -526,6 +760,60 @@ def build_parser() -> argparse.ArgumentParser:
     p_tune.add_argument("--mode",    default="both", choices=["lstm", "xgboost", "both"],
                         help="Qué optimizar: lstm, xgboost o both (default: both)")
 
+    # download-sentiment-data
+    p_dl = sub.add_parser(
+        "download-sentiment-data",
+        help="Descarga noticias históricas (HuggingFace + Kaggle opcional) y puebla el caché",
+    )
+    p_dl.add_argument("--tickers", nargs="+", default=None, metavar="TICKER",
+                      help="Tickers a procesar (default: ticker del config)")
+    p_dl.add_argument("--output-dir", default="data", dest="output_dir",
+                      help="Directorio de salida para los CSV (default: data/)")
+    p_dl.add_argument("--skip-hf",     action="store_true", dest="skip_hf",
+                      help="No descargar desde HuggingFace")
+    p_dl.add_argument("--skip-kaggle", action="store_true", dest="skip_kaggle",
+                      help="No descargar desde Kaggle aunque esté configurado")
+    p_dl.add_argument("--no-build",    action="store_true", dest="no_build",
+                      help="Solo descargar, no ejecutar build-sentiment")
+    p_dl.add_argument("--finbert", action="store_true",
+                      help="Usar FinBERT en vez de VADER para puntuar")
+
+    # build-sentiment
+    p_bs = sub.add_parser(
+        "build-sentiment",
+        help="Procesa un CSV de noticias históricas y rellena el caché de sentiment",
+    )
+    p_bs.add_argument(
+        "--dataset", default=None,
+        help="Ruta al CSV de noticias (ej. data/news.csv). "
+             "Si no se especifica, se usa sentiment.historical_dataset_path del config.",
+    )
+    p_bs.add_argument("--tickers", nargs="+", default=None, metavar="TICKER",
+                      help="Tickers a procesar (default: ticker del config)")
+    p_bs.add_argument("--date-col",   default=None, dest="date_col",
+                      help="Nombre de la columna de fecha (default: 'date')")
+    p_bs.add_argument("--text-col",   default=None, dest="text_col",
+                      help="Nombre de la columna de texto/titular (default: 'title')")
+    p_bs.add_argument("--ticker-col", default=None, dest="ticker_col",
+                      help="Nombre de la columna de ticker si existe (opcional)")
+    p_bs.add_argument("--finbert", action="store_true",
+                      help="Usar FinBERT en vez de VADER (más lento, más preciso)")
+    p_bs.add_argument("--overwrite", action="store_true",
+                      help="Sobreescribir entradas existentes en el caché")
+
+    # simulate
+    p_sim = sub.add_parser(
+        "simulate",
+        help="Paper trading con el ensemble real — simula portfolio con capital inicial",
+    )
+    p_sim.add_argument("--ticker",     default=None,   help="Símbolo del activo")
+    p_sim.add_argument("--start",      default=None,   help="Fecha inicio YYYY-MM-DD")
+    p_sim.add_argument("--end",        default=None,   help="Fecha fin YYYY-MM-DD")
+    p_sim.add_argument("--capital",    default=2000.0, type=float,
+                       help="Capital inicial en USD (default: 2000)")
+    p_sim.add_argument("--commission", default=0.25,   type=float,
+                       help="Comisión por operación en %% (default: 0.25)")
+
     return parser
 
 
@@ -534,15 +822,18 @@ def main() -> None:
     args   = parser.parse_args()
 
     dispatch = {
-        "train":       cmd_train,
-        "signal":      cmd_signal,
-        "backtest":    cmd_backtest,
-        "history":     cmd_history,
-        "schedule":    cmd_schedule,
-        "walkforward": cmd_walkforward,
-        "shap":        cmd_shap,
-        "performance": cmd_performance,
-        "tune":        cmd_tune,
+        "train":                   cmd_train,
+        "signal":                  cmd_signal,
+        "backtest":                cmd_backtest,
+        "history":                 cmd_history,
+        "schedule":                cmd_schedule,
+        "walkforward":             cmd_walkforward,
+        "shap":                    cmd_shap,
+        "performance":             cmd_performance,
+        "tune":                    cmd_tune,
+        "simulate":                cmd_simulate,
+        "build-sentiment":         cmd_build_sentiment,
+        "download-sentiment-data": cmd_download_sentiment_data,
     }
     dispatch[args.command](args)
 
