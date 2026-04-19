@@ -16,6 +16,13 @@ Ejemplos:
   python -m src.main history --ticker GOOGL --limit 10
   python -m src.main schedule --ticker GOOGL
 """
+import os
+# PyTorch MPS y XGBoost comparten OpenMP en macOS Apple Silicon.
+# Estos flags previenen el crash "pthread_mutex_init failed / OMP Error #179".
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+
 import argparse
 import sys
 
@@ -157,12 +164,22 @@ def cmd_train(args: argparse.Namespace) -> None:
     )
     print(f"Transformer corto  guardado en: {short_path}")
 
-    # 5. Entrenar XGBoost (ensemble)
+    # 5. Liberar recursos MPS antes de XGBoost (evita crash OMP/pthread en macOS)
+    try:
+        import torch, gc
+        if torch.backends.mps.is_available():
+            torch.mps.synchronize()
+            torch.mps.empty_cache()
+        gc.collect()
+    except Exception:
+        pass
+
+    # 6. Entrenar XGBoost (ensemble)
     from src.models.xgboost_model import train_xgboost
     xgb_model, xgb_path = train_xgboost(X_train, y_train, X_test, y_test, ticker=ticker)
     print(f"XGBoost            guardado en: {xgb_path}")
 
-    # 6. Calibración de probabilidades (Platt Scaling sobre el conjunto de test)
+    # 7. Calibración de probabilidades (Platt Scaling sobre el conjunto de test)
     from src.models.calibration import fit_calibrator
     from src.models.ensemble import ensemble_predict_batch
 
