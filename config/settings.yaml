@@ -38,7 +38,7 @@ model:
   - year_position
   - realized_vol
   - days_to_earnings
-  - googl_vs_xlc
+  - ticker_vs_qqq
   - meta_ret_1d
   - sentiment_score
   lstm_units:
