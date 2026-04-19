@@ -1,6 +1,6 @@
 data:
   ticker: GOOGL
-  start_date: '2015-01-01'
+  start_date: '2012-01-01'
   period_live: 2y
   raw_path: data/raw/{ticker}_raw.csv
   processed_path: data/processed/{ticker}_processed.csv
@@ -59,16 +59,16 @@ model:
   - 0.55
   - 0.15
   xgboost:
-    n_estimators: 700
-    max_depth: 4
-    learning_rate: 0.05
-    subsample: 0.8
-    colsample_bytree: 0.7
+    n_estimators: 450
+    max_depth: 3
+    learning_rate: 0.08589
+    subsample: 0.7
+    colsample_bytree: 0.6
 transformer:
-  d_model: 48
+  d_model: 32
   n_heads: 4
   n_layers: 2
-  d_ff: 96
+  d_ff: 64
   dropout: 0.2
   learning_rate: 0.0005
   weight_decay: 0.0001
