@@ -225,7 +225,8 @@ def train_transformer(
     epochs     = epochs   or get("model", "epochs")
     patience   = patience or get("model", "early_stopping_patience")
     batch_size = get("model", "batch_size")
-    lr         = get("transformer", "learning_rate")
+    lr           = get("transformer", "learning_rate")
+    weight_decay = get("transformer", "weight_decay") or 1e-5
 
     X_tr = torch.from_numpy(X_train.astype(np.float32))
     y_tr = torch.from_numpy(y_train.astype(np.float32))
@@ -245,7 +246,7 @@ def train_transformer(
     pos_w     = torch.tensor([(1.0 - pct_up) / max(pct_up, 1e-6)], dtype=torch.float32).to(device)
     criterion = nn.BCEWithLogitsLoss(pos_weight=pos_w)
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=1e-5)
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
     # CosineAnnealingWarmRestarts: LR oscila entre lr y ~0, con reinicios cada T_0 epochs.
     # Ayuda a escapar mínimos locales mejor que ReduceLROnPlateau en datasets pequeños.
     scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(
