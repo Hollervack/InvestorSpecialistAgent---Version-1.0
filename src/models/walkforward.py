@@ -1,5 +1,5 @@
 """
-Walk-forward validation para el modelo LSTM de clasificación binaria.
+Walk-forward validation para el Transformer de clasificación binaria.
 
 Metodología:
   1. Se inicia con `min_train_days` barras de entrenamiento.
@@ -15,9 +15,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import MinMaxScaler
-from tensorflow.keras.callbacks import EarlyStopping
 
-from src.models.lstm_model import build_model
+from src.models.transformer_model import build_transformer, train_transformer
 from src.utils.config import get
 from src.utils.logger import get_logger
 
@@ -112,23 +111,21 @@ def run_walkforward(
         y_te = np.array(y_te)
 
         # ── Entrenamiento ─────────────────────────────────────────────────────
-        model = build_model((window, len(features)))
-        es    = EarlyStopping(
-            monitor="val_loss", patience=patience, restore_best_weights=True
-        )
-        model.fit(
-            X_tr, y_tr,
+        tf_model, cfg, device = build_transformer(window, len(features))
+        wrapper, _ = train_transformer(
+            tf_model, cfg, device,
+            X_tr, y_tr, X_te, y_te,
+            ticker=ticker,
+            variant="wf_tmp",
             epochs=epochs,
-            batch_size=32,
-            validation_data=(X_te, y_te),
-            callbacks=[es],
-            verbose=0,
+            patience=patience,
+            save=False,
         )
 
         # ── Evaluación ────────────────────────────────────────────────────────
         from sklearn.metrics import brier_score_loss
 
-        probs    = model.predict(X_te, verbose=0).flatten()
+        probs    = wrapper.predict(X_te).flatten()
         preds    = (probs >= 0.5).astype(float)
         accuracy = float((preds == y_te).mean())
         brier    = float(brier_score_loss(y_te, probs))

@@ -1,10 +1,13 @@
 import numpy as np
 import yfinance as yf
 from sklearn.preprocessing import MinMaxScaler
-from tensorflow.keras.models import load_model
 
 from src.features.indicators import calculate_all_indicators
-from src.models.lstm_model import get_latest_model_path, get_latest_short_model_path
+from src.models.transformer_model import (
+    TransformerWrapper,
+    get_latest_transformer_path,
+    get_latest_short_transformer_path,
+)
 from src.notifications.telegram_notifier import send_telegram_message
 from src.utils.config import get
 from src.utils.logger import get_logger
@@ -85,38 +88,38 @@ def generate_signal():
     # 2. Ventana de predicción
     X, _ = prepare_latest_window(df)
 
-    # 3. Cargar modelos (LSTM + XGBoost para ensemble)
-    model_path = get_latest_model_path(ticker_symbol)
-    logger.info("Cargando modelo LSTM desde %s...", model_path)
+    # 3. Cargar modelos (Transformer + XGBoost para ensemble)
+    model_path = get_latest_transformer_path(ticker_symbol)
+    logger.info("Cargando Transformer desde %s...", model_path)
     try:
-        model = load_model(model_path)
+        model = TransformerWrapper.load(model_path)
     except Exception as e:
-        logger.error("No se pudo cargar el modelo desde %s: %s", model_path, e)
+        logger.error("No se pudo cargar el Transformer desde %s: %s", model_path, e)
         raise
 
-    # 4. Predicción — ensemble LSTM-largo + XGBoost + LSTM-corto (cuando estén disponibles)
+    # 4. Predicción — ensemble Transformer-largo + XGBoost + Transformer-corto (cuando estén disponibles)
     try:
         from src.models.xgboost_model import load_xgboost
         from src.models.ensemble import ensemble_predict
         xgb_model = load_xgboost(ticker_symbol)
 
-        # LSTM corto (20d) — opcional; mejora detección de señales de momentum
-        lstm_short = None
-        short_path = get_latest_short_model_path(ticker_symbol)
+        # Transformer corto (20d) — opcional; mejora detección de señales de momentum
+        tr_short   = None
+        short_path = get_latest_short_transformer_path(ticker_symbol)
         if short_path:
             try:
-                lstm_short = load_model(short_path)
-                logger.info("LSTM corto cargado desde %s", short_path)
+                tr_short = TransformerWrapper.load(short_path)
+                logger.info("Transformer corto cargado desde %s", short_path)
             except Exception as e:
-                logger.warning("No se pudo cargar el LSTM corto: %s", e)
+                logger.warning("No se pudo cargar el Transformer corto: %s", e)
 
-        n_models = 3 if lstm_short is not None else 2
-        prob_up = ensemble_predict(model, xgb_model, X, lstm_short=lstm_short)
-        logger.info("Predicción: ensemble %d modelos (LSTM-largo + XGBoost%s)",
-                    n_models, " + LSTM-corto" if lstm_short else "")
+        n_models = 3 if tr_short is not None else 2
+        prob_up = ensemble_predict(model, xgb_model, X, lstm_short=tr_short)
+        logger.info("Predicción: ensemble %d modelos (Transformer-largo + XGBoost%s)",
+                    n_models, " + Transformer-corto" if tr_short else "")
     except FileNotFoundError:
         prob_up = float(model.predict(X, verbose=0)[0, 0])
-        logger.info("Predicción: solo LSTM (XGBoost no disponible aún)")
+        logger.info("Predicción: solo Transformer (XGBoost no disponible aún)")
 
     # Calibración desactivada: Platt Scaler empeora Brier en este modelo.
     # Se reactivará tras Fase 3 (Optuna) cuando el modelo base mejore.
@@ -220,25 +223,25 @@ def check_urgent_threshold() -> tuple[bool, float, str]:
     X, _ = prepare_latest_window(df)
     current_price = df["Close"].iloc[-1]
 
-    model_path = get_latest_model_path(ticker_symbol)
+    model_path = get_latest_transformer_path(ticker_symbol)
     try:
-        model = load_model(model_path)
+        model = TransformerWrapper.load(model_path)
     except Exception as e:
-        logger.error("check_urgent: no se pudo cargar modelo: %s", e)
+        logger.error("check_urgent: no se pudo cargar Transformer: %s", e)
         return False, 0.5, "ESPERA"
 
     try:
         from src.models.xgboost_model import load_xgboost
         from src.models.ensemble import ensemble_predict
         xgb_model  = load_xgboost(ticker_symbol)
-        lstm_short = None
-        short_path = get_latest_short_model_path(ticker_symbol)
+        tr_short   = None
+        short_path = get_latest_short_transformer_path(ticker_symbol)
         if short_path:
             try:
-                lstm_short = load_model(short_path)
+                tr_short = TransformerWrapper.load(short_path)
             except Exception:
                 pass
-        prob_up = ensemble_predict(model, xgb_model, X, lstm_short=lstm_short)
+        prob_up = ensemble_predict(model, xgb_model, X, lstm_short=tr_short)
     except FileNotFoundError:
         prob_up = float(model.predict(X, verbose=0)[0, 0])
 

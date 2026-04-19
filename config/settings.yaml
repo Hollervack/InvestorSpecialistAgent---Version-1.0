@@ -64,6 +64,13 @@ model:
     learning_rate: 0.08589
     subsample: 0.7
     colsample_bytree: 0.6
+transformer:
+  d_model: 64
+  n_heads: 4
+  n_layers: 2
+  d_ff: 128
+  dropout: 0.1
+  learning_rate: 0.001
 indicators:
   rsi_period: 14
   bollinger_period: 20

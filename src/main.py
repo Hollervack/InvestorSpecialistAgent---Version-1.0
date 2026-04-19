@@ -80,7 +80,7 @@ def _download_and_process(ticker: str) -> str:
 
 
 def cmd_train(args: argparse.Namespace) -> None:
-    """Descarga datos, calcula indicadores y entrena el modelo LSTM."""
+    """Descarga datos, calcula indicadores y entrena el ensemble Transformer + XGBoost."""
     import os
     ticker = _resolve_ticker(args.ticker)
     _resolve_paths(ticker)
@@ -100,7 +100,8 @@ def cmd_train(args: argparse.Namespace) -> None:
 
     from src.data.fetch_data import download_googl_data
     from src.features.indicators import calculate_all_indicators
-    from src.models.lstm_model import prepare_data, prepare_data_multi, build_model, train_model
+    from src.models.lstm_model import prepare_data, prepare_data_multi
+    from src.models.transformer_model import build_transformer, train_transformer
     from src.utils.config import get
 
     raw_path       = get("data", "raw_path")
@@ -124,47 +125,52 @@ def cmd_train(args: argparse.Namespace) -> None:
             except Exception as e:
                 logger.warning("No se pudo procesar %s: %s — omitido", t, e)
 
-    # 2. Preparar ventanas LSTM (multi-ticker o single)
+    # 2. Preparar ventanas (multi-ticker o single)
     if multi_mode:
         print(f"\nEntrenando con datos combinados de: {all_tickers}")
         X_train, X_test, y_train, y_test = prepare_data_multi(all_tickers)
     else:
         X_train, X_test, y_train, y_test, _, _ = prepare_data(processed_path)
 
-    # 3. Entrenar LSTM largo (ventana 60d)
-    model = build_model((X_train.shape[1], X_train.shape[2]))
-    history, saved_path = train_model(
-        model, X_train, y_train, X_test, y_test, ticker=ticker, variant="long"
+    # 3. Entrenar Transformer largo (ventana principal)
+    print(f"\nEntrenando Transformer largo (window={X_train.shape[1]}d)...")
+    tf_model, cfg, device = build_transformer(X_train.shape[1], X_train.shape[2])
+    wrapper_long, saved_path = train_transformer(
+        tf_model, cfg, device,
+        X_train, y_train, X_test, y_test,
+        ticker=ticker, variant="long",
     )
-    print(f"\nLSTM largo  guardado en: {saved_path}")
+    print(f"\nTransformer largo  guardado en: {saved_path}")
 
-    # 4. Entrenar LSTM corto (ventana 20d) — señales de momentum a corto plazo
+    # 4. Entrenar Transformer corto (ventana 20d) — señales de momentum
     window_short = get("model", "window_short") or 20
-    print(f"\nEntrenando LSTM corto (window={window_short}d)...")
+    print(f"\nEntrenando Transformer corto (window={window_short}d)...")
     if multi_mode:
         Xs_tr, Xs_te, ys_tr, ys_te = prepare_data_multi(all_tickers, window=window_short)
     else:
         Xs_tr, Xs_te, ys_tr, ys_te, _, _ = prepare_data(processed_path, window=window_short)
-    short_model = build_model((Xs_tr.shape[1], Xs_tr.shape[2]))
-    _, short_path = train_model(
-        short_model, Xs_tr, ys_tr, Xs_te, ys_te, ticker=ticker, variant="short"
+    tf_short, cfg_short, dev_short = build_transformer(Xs_tr.shape[1], Xs_tr.shape[2])
+    wrapper_short, short_path = train_transformer(
+        tf_short, cfg_short, dev_short,
+        Xs_tr, ys_tr, Xs_te, ys_te,
+        ticker=ticker, variant="short",
     )
-    print(f"LSTM corto  guardado en: {short_path}")
+    print(f"Transformer corto  guardado en: {short_path}")
 
     # 5. Entrenar XGBoost (ensemble)
     from src.models.xgboost_model import train_xgboost
     xgb_model, xgb_path = train_xgboost(X_train, y_train, X_test, y_test, ticker=ticker)
-    print(f"XGBoost     guardado en: {xgb_path}")
+    print(f"XGBoost            guardado en: {xgb_path}")
 
     # 6. Calibración de probabilidades (Platt Scaling sobre el conjunto de test)
     from src.models.calibration import fit_calibrator
     from src.models.ensemble import ensemble_predict_batch
 
     logger.info("Calibrando probabilidades del ensemble...")
-    raw_probs = ensemble_predict_batch(model, xgb_model, X_test, lstm_short=short_model)
+    raw_probs = ensemble_predict_batch(wrapper_long, xgb_model, X_test, lstm_short=wrapper_short)
     _, cal_path, brier_raw, brier_cal = fit_calibrator(raw_probs, y_test, ticker=ticker)
     mejora = (brier_raw - brier_cal) / brier_raw * 100
-    print(f"Calibrador  guardado en: {cal_path}")
+    print(f"Calibrador         guardado en: {cal_path}")
     print(f"Brier score: {brier_raw:.4f} → {brier_cal:.4f}  ({mejora:+.1f}%)\n")
 
 

@@ -1,0 +1,347 @@
+"""
+Transformer para series temporales financieras (PyTorch + MPS/CUDA/CPU).
+
+Arquitectura:
+  Input (batch, seq_len, n_features)
+  → Linear projection: n_features → d_model
+  → Learnable positional embedding: (seq_len, d_model)
+  → TransformerEncoderLayer × n_layers  (Pre-norm, batch_first=True)
+  → Mean pooling → (batch, d_model)
+  → Linear(d_model, 1) → Sigmoid
+  → Probabilidad de subida [0, 1]
+
+Device priority: MPS (Apple Silicon M3 Pro) > CUDA > CPU.
+"""
+from __future__ import annotations
+
+import glob
+import json
+import os
+from datetime import datetime
+
+import numpy as np
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader, TensorDataset
+
+from src.utils.config import get
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+MODELS_DIR = "src/models"
+
+
+def _get_device() -> torch.device:
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")
+
+
+# ── Arquitectura ───────────────────────────────────────────────────────────────
+
+class StockTransformer(nn.Module):
+    """Transformer encoder pequeño para clasificación binaria de series temporales."""
+
+    def __init__(self, n_features: int, d_model: int, n_heads: int,
+                 n_layers: int, d_ff: int, dropout: float, seq_len: int):
+        super().__init__()
+        self.input_proj    = nn.Linear(n_features, d_model)
+        self.pos_embedding = nn.Embedding(seq_len, d_model)
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=d_model,
+            nhead=n_heads,
+            dim_feedforward=d_ff,
+            dropout=dropout,
+            batch_first=True,
+            norm_first=True,   # Pre-LN: más estable que Post-LN para datasets pequeños
+        )
+        self.encoder = nn.TransformerEncoder(
+            encoder_layer, num_layers=n_layers, enable_nested_tensor=False
+        )
+        self.head = nn.Sequential(
+            nn.Linear(d_model, 1),
+            nn.Sigmoid(),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (batch, seq_len, n_features)
+        positions = torch.arange(x.size(1), device=x.device)
+        x = self.input_proj(x) + self.pos_embedding(positions)  # (batch, seq, d_model)
+        x = self.encoder(x)                                      # (batch, seq, d_model)
+        x = x.mean(dim=1)                                        # mean pool → (batch, d_model)
+        return self.head(x).squeeze(-1)                          # (batch,)
+
+
+# ── Wrapper con interfaz Keras ─────────────────────────────────────────────────
+
+class TransformerWrapper:
+    """
+    Expone la misma interfaz que un modelo Keras:
+      .predict(X, verbose=0) → np.ndarray shape (n, 1)
+      .input_shape            → (None, seq_len, n_features)
+
+    Esto permite usar el Transformer en ensemble.py sin ningún cambio.
+    """
+
+    def __init__(self, model: StockTransformer, device: torch.device, config: dict):
+        self.model       = model
+        self.device      = device
+        self._config     = config
+        self.input_shape = (None, config["seq_len"], config["n_features"])
+
+    def predict(self, X: np.ndarray, verbose: int = 0) -> np.ndarray:
+        self.model.eval()
+        tensor = torch.from_numpy(X.astype(np.float32)).to(self.device)
+        with torch.no_grad():
+            probs = self.model(tensor).cpu().numpy()
+        return probs.reshape(-1, 1)   # (n, 1) — igual que Keras model.predict()
+
+    def save(self, path: str) -> None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        torch.save(self.model.state_dict(), path)
+        cfg_path = path.replace(".pt", "_config.json")
+        with open(cfg_path, "w") as f:
+            json.dump(self._config, f)
+        logger.info("Transformer guardado en %s", path)
+
+    @classmethod
+    def load(cls, path: str) -> TransformerWrapper:
+        cfg_path = path.replace(".pt", "_config.json")
+        with open(cfg_path) as f:
+            config = json.load(f)
+        device = _get_device()
+        model  = StockTransformer(
+            n_features=config["n_features"],
+            d_model=config["d_model"],
+            n_heads=config["n_heads"],
+            n_layers=config["n_layers"],
+            d_ff=config["d_ff"],
+            dropout=config["dropout"],
+            seq_len=config["seq_len"],
+        )
+        model.load_state_dict(
+            torch.load(path, map_location=device, weights_only=True)
+        )
+        model.to(device)
+        model.eval()
+        return cls(model, device, config)
+
+
+# ── Versionado ─────────────────────────────────────────────────────────────────
+
+def _transformer_filename(ticker: str, variant: str = "long") -> str:
+    ts = datetime.now().strftime("%Y%m%d_%H%M")
+    return os.path.join(MODELS_DIR, f"{ticker.upper()}_transformer_{variant}_{ts}.pt")
+
+
+def get_latest_transformer_path(ticker: str, variant: str = "long") -> str:
+    """Devuelve la ruta del Transformer más reciente para el ticker y variante."""
+    t          = ticker.upper()
+    candidates = sorted(glob.glob(
+        os.path.join(MODELS_DIR, f"{t}_transformer_{variant}_*.pt")
+    ))
+    if not candidates:
+        raise FileNotFoundError(
+            f"No se encontró Transformer '{variant}' para '{ticker}' en {MODELS_DIR}. "
+            "Ejecuta: python -m src.main train"
+        )
+    latest = candidates[-1]
+    logger.debug("Transformer %s más reciente para %s: %s", variant, ticker, latest)
+    return latest
+
+
+def get_latest_short_transformer_path(ticker: str) -> str | None:
+    """Devuelve la ruta del Transformer corto más reciente, o None si no existe."""
+    candidates = sorted(glob.glob(
+        os.path.join(MODELS_DIR, f"{ticker.upper()}_transformer_short_*.pt")
+    ))
+    return candidates[-1] if candidates else None
+
+
+# ── Construcción ───────────────────────────────────────────────────────────────
+
+def build_transformer(
+    seq_len: int,
+    n_features: int,
+) -> tuple[StockTransformer, dict, torch.device]:
+    """
+    Construye un StockTransformer con los hiperparámetros del config.
+
+    Returns:
+        (model, config_dict, device)
+    """
+    cfg = {
+        "n_features": n_features,
+        "seq_len":    seq_len,
+        "d_model":    get("transformer", "d_model"),
+        "n_heads":    get("transformer", "n_heads"),
+        "n_layers":   get("transformer", "n_layers"),
+        "d_ff":       get("transformer", "d_ff"),
+        "dropout":    get("transformer", "dropout"),
+    }
+    device = _get_device()
+    model  = StockTransformer(**cfg)
+    model.to(device)
+
+    n_params = sum(p.numel() for p in model.parameters())
+    logger.info(
+        "Transformer construido | seq_len=%d | n_features=%d | d_model=%d | "
+        "n_heads=%d | n_layers=%d | params=%s | device=%s",
+        seq_len, n_features, cfg["d_model"], cfg["n_heads"], cfg["n_layers"],
+        f"{n_params:,}", device,
+    )
+    return model, cfg, device
+
+
+# ── Entrenamiento ──────────────────────────────────────────────────────────────
+
+def train_transformer(
+    model: StockTransformer,
+    cfg: dict,
+    device: torch.device,
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    X_test: np.ndarray,
+    y_test: np.ndarray,
+    ticker: str = None,
+    variant: str = "long",
+    epochs: int = None,
+    patience: int = None,
+    save: bool = True,
+) -> tuple[TransformerWrapper, str | None]:
+    """
+    Entrena el Transformer con early stopping.
+
+    Args:
+        save:    Si False, entrena sin guardar en disco (útil para walk-forward).
+        epochs:  Sobreescribe model.epochs del config (para walk-forward rápido).
+        patience: Sobreescribe model.early_stopping_patience del config.
+
+    Returns:
+        (TransformerWrapper, ruta_guardada_o_None)
+    """
+    ticker     = (ticker or get("data", "ticker")).upper()
+    epochs     = epochs   or get("model", "epochs")
+    patience   = patience or get("model", "early_stopping_patience")
+    batch_size = get("model", "batch_size")
+    lr         = get("transformer", "learning_rate")
+
+    X_tr = torch.from_numpy(X_train.astype(np.float32))
+    y_tr = torch.from_numpy(y_train.astype(np.float32))
+    X_te = torch.from_numpy(X_test.astype(np.float32))
+    y_te = torch.from_numpy(y_test.astype(np.float32))
+
+    train_loader = DataLoader(
+        TensorDataset(X_tr, y_tr),
+        batch_size=batch_size,
+        shuffle=True,
+        drop_last=False,
+    )
+
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=1e-5)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode="min", factor=0.5, patience=10,
+    )
+    criterion = nn.BCELoss()
+
+    best_val_loss = float("inf")
+    best_state    = None
+    no_improve    = 0
+
+    logger.info(
+        "Entrenando Transformer | ticker=%s | variant=%s | epochs=%d | "
+        "batch=%d | lr=%.0e | device=%s",
+        ticker, variant, epochs, batch_size, lr, device,
+    )
+
+    for epoch in range(1, epochs + 1):
+        # ── Train ─────────────────────────────────────────────────────────────
+        model.train()
+        train_loss = 0.0
+        for X_batch, y_batch in train_loader:
+            X_batch, y_batch = X_batch.to(device), y_batch.to(device)
+            optimizer.zero_grad()
+            loss = criterion(model(X_batch), y_batch)
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            optimizer.step()
+            train_loss += loss.item() * len(X_batch)
+        train_loss /= len(X_train)
+
+        # ── Validation ────────────────────────────────────────────────────────
+        model.eval()
+        with torch.no_grad():
+            val_preds = model(X_te.to(device))
+            val_loss  = criterion(val_preds, y_te.to(device)).item()
+            val_acc   = ((val_preds.cpu() >= 0.5).float() == y_te).float().mean().item()
+
+        scheduler.step(val_loss)
+
+        # ── Early stopping ────────────────────────────────────────────────────
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
+            best_state    = {k: v.clone() for k, v in model.state_dict().items()}
+            no_improve    = 0
+        else:
+            no_improve += 1
+
+        if epoch % 50 == 0 or epoch == 1:
+            logger.info(
+                "Epoch %4d/%d | train=%.4f | val=%.4f | val_acc=%.1f%%",
+                epoch, epochs, train_loss, val_loss, val_acc * 100,
+            )
+
+        if no_improve >= patience:
+            logger.info(
+                "Early stopping en epoch %d | best val_loss=%.4f", epoch, best_val_loss
+            )
+            break
+
+    if best_state is not None:
+        model.load_state_dict(best_state)
+
+    wrapper   = TransformerWrapper(model, device, cfg)
+    save_path = None
+    if save:
+        save_path = _transformer_filename(ticker, variant)
+        wrapper.save(save_path)
+
+    return wrapper, save_path
+
+
+# ── Evaluación ─────────────────────────────────────────────────────────────────
+
+def evaluate_transformer(
+    wrapper: TransformerWrapper,
+    X_test: np.ndarray,
+    y_test: np.ndarray,
+    ticker: str = None,
+) -> None:
+    """Evalúa el Transformer sobre el test set y guarda gráfica de predicciones."""
+    import matplotlib.pyplot as plt
+
+    ticker   = (ticker or get("data", "ticker")).upper()
+    probs    = wrapper.predict(X_test).flatten()
+    preds    = (probs >= 0.5).astype(float)
+    accuracy = float((preds == y_test).mean())
+
+    logger.info(
+        "Evaluación Transformer | ticker=%s | accuracy=%.2f%% | muestras=%d",
+        ticker, accuracy * 100, len(y_test),
+    )
+
+    plt.figure(figsize=(14, 5))
+    plt.plot(y_test, label="Dirección real (1=sube, 0=baja)", alpha=0.6, color="blue")
+    plt.plot(probs,  label="Prob. subida (Transformer)", color="red", linestyle="--", alpha=0.8)
+    plt.axhline(0.5, color="gray", linestyle=":", linewidth=0.8)
+    plt.title(f"{ticker} — Clasificación direccional Transformer | accuracy={accuracy:.1%}")
+    plt.legend()
+    plt.grid(True)
+
+    output_path = f"data/processed/{ticker}_transformer_predictions.png"
+    plt.savefig(output_path)
+    plt.close()
+    logger.info("Gráfica guardada en %s", output_path)

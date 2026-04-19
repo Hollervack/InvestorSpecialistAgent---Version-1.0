@@ -1,16 +1,18 @@
 """
-Ensemble LSTM-largo + XGBoost + LSTM-corto (opcional) mediante promedio ponderado.
+Ensemble Transformer-largo + XGBoost + Transformer-corto (opcional) mediante promedio ponderado.
 
 Modelos:
-  LSTM-largo  (60d) — patrones temporales de medio plazo
-  XGBoost         — interacciones no lineales entre features del último día
-  LSTM-corto  (20d) — señales de momentum a corto plazo (opcional)
+  Transformer-largo  — patrones temporales de medio plazo (ventana principal)
+  XGBoost            — interacciones no lineales entre features del último día
+  Transformer-corto  — señales de momentum a corto plazo (opcional, ventana 20d)
+
+Ambos Transformers se pasan como TransformerWrapper (mismo API que Keras):
+  .predict(X, verbose=0) → np.ndarray (n, 1)
+  .input_shape            → (None, seq_len, n_features)
 
 La ponderación por defecto se lee de config model.ensemble_weights:
-  [w_long, w_xgb, w_short]  (3 valores si el LSTM corto está disponible)
+  [w_long, w_xgb, w_short]  (3 valores si el Transformer corto está disponible)
   [w_long, w_xgb]            (2 valores, se normalizan si el corto no existe)
-
-Si el LSTM corto no se pasa, el ensemble funciona como antes (2 modelos).
 """
 from __future__ import annotations
 
