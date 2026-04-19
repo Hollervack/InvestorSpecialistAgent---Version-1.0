@@ -408,6 +408,139 @@ def cmd_shap(args: argparse.Namespace) -> None:
     print(f"\nPlot guardado en: {result['plot_path']}\n")
 
 
+def cmd_download_sentiment_data(args: argparse.Namespace) -> None:
+    """
+    Descarga datasets de noticias financieras históricas y los fusiona.
+
+    Fuentes:
+      - HuggingFace (automático, sin cuenta): ashraq/financial-news-articles ~306k artículos Reuters
+      - Kaggle (opcional, requiere ~/.kaggle/kaggle.json): ~2.7M titulares con ticker
+
+    Tras la descarga ejecuta automáticamente build-sentiment sobre el CSV fusionado.
+    """
+    from pathlib import Path
+    from src.features.sentiment_downloader import download_and_merge, _kaggle_token_exists
+
+    output_dir  = Path(args.output_dir)
+    merged_path = output_dir / "sentiment_news_merged.csv"
+
+    kaggle_available = _kaggle_token_exists()
+    print("\n=== DOWNLOAD-SENTIMENT-DATA ===")
+    print(f"  HuggingFace (ashraq ~1.8M + Bloomberg/Reuters): siempre")
+    print(f"  Kaggle (Stock News ~2.7M)    : {'disponible ✓' if kaggle_available else 'no configurado (omitido)'}")
+    if not kaggle_available:
+        print(
+            "\n  Para habilitar Kaggle:\n"
+            "    1. Cuenta gratuita en kaggle.com\n"
+            "    2. Account → Settings → API → Create New Token\n"
+            "    3. mv ~/Downloads/kaggle.json ~/.kaggle/kaggle.json\n"
+            "    4. chmod 600 ~/.kaggle/kaggle.json && pip install kaggle\n"
+            "    5. Vuelve a ejecutar este comando"
+        )
+    print()
+
+    try:
+        merged_path = download_and_merge(
+            output_dir=output_dir,
+            merged_path=merged_path,
+            skip_hf=args.skip_hf,
+            skip_kaggle=args.skip_kaggle,
+        )
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}")
+        return
+
+    print(f"\n  Dataset fusionado guardado en: {merged_path}")
+
+    if args.no_build:
+        print("  (--no-build activo: omitiendo build-sentiment)\n")
+        return
+
+    # Ejecutar build-sentiment automáticamente sobre el CSV fusionado
+    tickers = [t.upper() for t in args.tickers] if args.tickers else [get("data", "ticker").upper()]
+    print(f"\n  Ejecutando build-sentiment para: {', '.join(tickers)}…")
+
+    build_args = argparse.Namespace(
+        dataset=str(merged_path),
+        tickers=tickers,
+        date_col="date",
+        text_col="title",
+        ticker_col="ticker",
+        finbert=args.finbert,
+        overwrite=False,
+    )
+    cmd_build_sentiment(build_args)
+
+
+def cmd_build_sentiment(args: argparse.Namespace) -> None:
+    """Procesa un dataset CSV de noticias y rellena el caché de sentiment histórico."""
+    from src.features.sentiment_historical import populate_historical_cache, get_cache_coverage
+    from src.utils.config import get
+
+    tickers = [t.upper() for t in args.tickers] if args.tickers else [get("data", "ticker").upper()]
+
+    # Si no se especifica dataset, intentar leerlo del config
+    csv_path = args.dataset
+    if not csv_path:
+        try:
+            csv_path = get("sentiment", "historical_dataset_path")
+        except Exception:
+            pass
+    if not csv_path:
+        print("ERROR: especifica la ruta al CSV con --dataset <path>\n"
+              "  Ejemplo: python -m src.main build-sentiment --dataset data/news.csv\n"
+              "\nDatasets recomendados (Kaggle, gratuitos):\n"
+              "  - Massive Stock News: kaggle.com/datasets/miguelaenlle/massive-stock-news-analysis-eb-investor-sentiment\n"
+              "  - All the News:       kaggle.com/datasets/snapcrack/all-the-news\n"
+              "  - Financial News NLP: kaggle.com/datasets/ankurzing/sentiment-analysis-for-financial-news\n")
+        return
+
+    date_col   = args.date_col   or _sentiment_cfg_main("historical_date_col",   "date")  or "date"
+    text_col   = args.text_col   or _sentiment_cfg_main("historical_text_col",   "title") or "title"
+    ticker_col = args.ticker_col or _sentiment_cfg_main("historical_ticker_col", None)
+    use_finbert = args.finbert
+
+    scorer = "FinBERT" if use_finbert else "VADER"
+    print(f"\nProcesando dataset: {csv_path}")
+    print(f"Tickers: {', '.join(tickers)}  |  Scorer: {scorer}")
+    print(f"Columnas — fecha: '{date_col}'  texto: '{text_col}'"
+          + (f"  ticker: '{ticker_col}'" if ticker_col else "") + "\n")
+
+    results = populate_historical_cache(
+        csv_path=csv_path,
+        tickers=tickers,
+        date_col=date_col,
+        text_col=text_col,
+        ticker_col=ticker_col or None,
+        use_finbert=use_finbert,
+        overwrite=args.overwrite,
+    )
+
+    w = 55
+    print(f"\n{'=' * w}")
+    print(f"  BUILD-SENTIMENT — resumen")
+    print(f"{'=' * w}")
+    for ticker, n_days in results.items():
+        cov = get_cache_coverage(ticker)
+        if n_days > 0:
+            print(f"  {ticker:<6}  {n_days:>5} días insertados  "
+                  f"({cov['date_min']} → {cov['date_max']})  "
+                  f"score medio: {cov['mean_score']:+.3f}")
+        else:
+            print(f"  {ticker:<6}  0 días — ticker no encontrado en el dataset")
+    print(f"{'=' * w}")
+    total = sum(results.values())
+    print(f"\nTotal: {total} entradas añadidas al caché de sentiment.")
+    print("Ahora puedes reentrenar: python -m src.main train\n")
+
+
+def _sentiment_cfg_main(key: str, default):
+    try:
+        return get("sentiment", key)
+    except Exception:
+        return default
+
+
 def cmd_performance(args: argparse.Namespace) -> None:
     """Muestra el rendimiento histórico de las señales en producción."""
     ticker = _resolve_ticker(args.ticker)
@@ -627,6 +760,47 @@ def build_parser() -> argparse.ArgumentParser:
     p_tune.add_argument("--mode",    default="both", choices=["lstm", "xgboost", "both"],
                         help="Qué optimizar: lstm, xgboost o both (default: both)")
 
+    # download-sentiment-data
+    p_dl = sub.add_parser(
+        "download-sentiment-data",
+        help="Descarga noticias históricas (HuggingFace + Kaggle opcional) y puebla el caché",
+    )
+    p_dl.add_argument("--tickers", nargs="+", default=None, metavar="TICKER",
+                      help="Tickers a procesar (default: ticker del config)")
+    p_dl.add_argument("--output-dir", default="data", dest="output_dir",
+                      help="Directorio de salida para los CSV (default: data/)")
+    p_dl.add_argument("--skip-hf",     action="store_true", dest="skip_hf",
+                      help="No descargar desde HuggingFace")
+    p_dl.add_argument("--skip-kaggle", action="store_true", dest="skip_kaggle",
+                      help="No descargar desde Kaggle aunque esté configurado")
+    p_dl.add_argument("--no-build",    action="store_true", dest="no_build",
+                      help="Solo descargar, no ejecutar build-sentiment")
+    p_dl.add_argument("--finbert", action="store_true",
+                      help="Usar FinBERT en vez de VADER para puntuar")
+
+    # build-sentiment
+    p_bs = sub.add_parser(
+        "build-sentiment",
+        help="Procesa un CSV de noticias históricas y rellena el caché de sentiment",
+    )
+    p_bs.add_argument(
+        "--dataset", default=None,
+        help="Ruta al CSV de noticias (ej. data/news.csv). "
+             "Si no se especifica, se usa sentiment.historical_dataset_path del config.",
+    )
+    p_bs.add_argument("--tickers", nargs="+", default=None, metavar="TICKER",
+                      help="Tickers a procesar (default: ticker del config)")
+    p_bs.add_argument("--date-col",   default=None, dest="date_col",
+                      help="Nombre de la columna de fecha (default: 'date')")
+    p_bs.add_argument("--text-col",   default=None, dest="text_col",
+                      help="Nombre de la columna de texto/titular (default: 'title')")
+    p_bs.add_argument("--ticker-col", default=None, dest="ticker_col",
+                      help="Nombre de la columna de ticker si existe (opcional)")
+    p_bs.add_argument("--finbert", action="store_true",
+                      help="Usar FinBERT en vez de VADER (más lento, más preciso)")
+    p_bs.add_argument("--overwrite", action="store_true",
+                      help="Sobreescribir entradas existentes en el caché")
+
     # simulate
     p_sim = sub.add_parser(
         "simulate",
@@ -648,16 +822,18 @@ def main() -> None:
     args   = parser.parse_args()
 
     dispatch = {
-        "train":       cmd_train,
-        "signal":      cmd_signal,
-        "backtest":    cmd_backtest,
-        "history":     cmd_history,
-        "schedule":    cmd_schedule,
-        "walkforward": cmd_walkforward,
-        "shap":        cmd_shap,
-        "performance": cmd_performance,
-        "tune":        cmd_tune,
-        "simulate":    cmd_simulate,
+        "train":                   cmd_train,
+        "signal":                  cmd_signal,
+        "backtest":                cmd_backtest,
+        "history":                 cmd_history,
+        "schedule":                cmd_schedule,
+        "walkforward":             cmd_walkforward,
+        "shap":                    cmd_shap,
+        "performance":             cmd_performance,
+        "tune":                    cmd_tune,
+        "simulate":                cmd_simulate,
+        "build-sentiment":         cmd_build_sentiment,
+        "download-sentiment-data": cmd_download_sentiment_data,
     }
     dispatch[args.command](args)
 

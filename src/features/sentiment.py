@@ -334,9 +334,13 @@ def build_sentiment_history(ticker: str, dates: pd.DatetimeIndex) -> pd.Series:
     """
     Serie de sentimiento para un rango de fechas de entrenamiento.
 
-    Hace UN solo fetch por ticker para todas las fechas recientes sin caché
-    (las APIs no tienen datos históricos por día, solo datos actuales).
-    Fechas históricas (> history_cutoff_days) → 0.0 sin red call.
+    Prioridad por fecha:
+      1. Caché (tanto histórico cargado con build-sentiment como reciente).
+      2. Fetch en vivo para fechas recientes (dentro de history_cutoff_days) sin caché.
+      3. 0.0 neutral para fechas históricas sin datos en caché.
+
+    Después de ejecutar `python -m src.main build-sentiment`, el caché tendrá
+    scores reales para el histórico y este paso 3 dejará de ser necesario.
     """
     conn        = _get_conn()
     cutoff_days = int(_sentiment_cfg("history_cutoff_days", 30))
@@ -347,13 +351,19 @@ def build_sentiment_history(ticker: str, dates: pd.DatetimeIndex) -> pd.Series:
 
     for date in dates:
         date_str = date.strftime("%Y-%m-%d")
-        if date_str > today or date_str < cutoff:
+        if date_str > today:
             scores[date] = 0.0
             continue
+
+        # Consultar caché para TODAS las fechas (incluyendo histórico)
         cached = _cache_get(conn, ticker, date_str, "composite")
         if cached is not None:
             scores[date] = cached
+        elif date_str < cutoff:
+            # Histórico sin datos en caché → neutral (mejorable con build-sentiment)
+            scores[date] = 0.0
         else:
+            # Reciente sin caché → programar fetch en vivo
             recent_uncached.append(date)
 
     conn.close()
@@ -371,6 +381,11 @@ def build_sentiment_history(ticker: str, dates: pd.DatetimeIndex) -> pd.Series:
             ticker, len(recent_uncached),
         )
 
+    cached_historical = sum(1 for d, s in scores.items() if s != 0.0)
+    logger.info(
+        "Sentimiento %s: %d/%d fechas con score real (resto → 0.0 neutral).",
+        ticker, cached_historical, len(dates),
+    )
     return pd.Series(scores, name="sentiment_score")
 
 
