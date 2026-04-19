@@ -4,9 +4,8 @@ from sklearn.preprocessing import MinMaxScaler
 
 from src.features.indicators import calculate_all_indicators
 from src.models.transformer_model import (
-    TransformerWrapper,
-    get_latest_transformer_path,
-    get_latest_short_transformer_path,
+    get_latest_transformer_ensemble,
+    get_latest_short_transformer_ensemble,
 )
 from src.notifications.telegram_notifier import send_telegram_message
 from src.utils.config import get
@@ -88,41 +87,36 @@ def generate_signal():
     # 2. Ventana de predicción
     X, _ = prepare_latest_window(df)
 
-    # 3. Cargar modelos (Transformer + XGBoost para ensemble)
-    model_path = get_latest_transformer_path(ticker_symbol)
-    logger.info("Cargando Transformer desde %s...", model_path)
+    # 3. Cargar ensemble de modelos (Transformer largo + XGBoost + Transformer corto)
     try:
-        model = TransformerWrapper.load(model_path)
+        model_long = get_latest_transformer_ensemble(ticker_symbol)
+        logger.info("Ensemble Transformer largo cargado (%d seeds)", len(model_long.wrappers))
     except Exception as e:
-        logger.error("No se pudo cargar el Transformer desde %s: %s", model_path, e)
+        logger.error("No se pudo cargar el ensemble Transformer: %s", e)
         raise
 
-    # 4. Predicción — ensemble Transformer-largo + XGBoost + Transformer-corto (cuando estén disponibles)
+    # 4. Predicción — ensemble Transformer-largo + XGBoost + Transformer-corto
     try:
         from src.models.xgboost_model import load_xgboost
         from src.models.ensemble import ensemble_predict
-        xgb_model = load_xgboost(ticker_symbol)
-
-        # Transformer corto (20d) — opcional; mejora detección de señales de momentum
-        tr_short   = None
-        short_path = get_latest_short_transformer_path(ticker_symbol)
-        if short_path:
-            try:
-                tr_short = TransformerWrapper.load(short_path)
-                logger.info("Transformer corto cargado desde %s", short_path)
-            except Exception as e:
-                logger.warning("No se pudo cargar el Transformer corto: %s", e)
-
-        n_models = 3 if tr_short is not None else 2
-        prob_up = ensemble_predict(model, xgb_model, X, lstm_short=tr_short)
-        logger.info("Predicción: ensemble %d modelos (Transformer-largo + XGBoost%s)",
-                    n_models, " + Transformer-corto" if tr_short else "")
+        xgb_model  = load_xgboost(ticker_symbol)
+        tr_short   = get_latest_short_transformer_ensemble(ticker_symbol)
+        n_models   = 2 + (1 if tr_short is not None else 0)
+        prob_up    = ensemble_predict(model_long, xgb_model, X, lstm_short=tr_short)
+        logger.info(
+            "Predicción: ensemble %d grupos (Transformer×%d + XGBoost%s)",
+            n_models, len(model_long.wrappers),
+            f" + Transformer-corto×{len(tr_short.wrappers)}" if tr_short else "",
+        )
     except FileNotFoundError:
-        prob_up = float(model.predict(X, verbose=0)[0, 0])
-        logger.info("Predicción: solo Transformer (XGBoost no disponible aún)")
+        prob_up = float(model_long.predict(X, verbose=0)[0, 0])
+        logger.info("Predicción: solo ensemble Transformer (XGBoost no disponible aún)")
 
-    # Calibración desactivada: Platt Scaler empeora Brier en este modelo.
-    # Se reactivará tras Fase 3 (Optuna) cuando el modelo base mejore.
+    # Incertidumbre epistémica: std entre semillas del ensemble largo
+    uncertainty = None
+    if hasattr(model_long, "predict_with_uncertainty"):
+        _, unc_arr  = model_long.predict_with_uncertainty(X)
+        uncertainty = float(unc_arr[0])
 
     current_price = df["Close"].iloc[-1]
     rsi = df["RSI"].iloc[-1]
@@ -130,14 +124,19 @@ def generate_signal():
     bb_lower = df["BB_lower"].iloc[-1]
 
     logger.info(
-        "Precio actual=%.2f | Prob. +%.0f%% en %dd = %.1f%% | RSI=%.1f",
+        "Precio actual=%.2f | Prob. +%.0f%% en %dd = %.1f%% | RSI=%.1f | σ=%.3f",
         current_price, target_min_pct * 100, target_horizon, prob_up * 100, rsi,
+        uncertainty if uncertainty is not None else 0.0,
     )
 
-    # 5. Lógica de señal con 5 niveles de confianza (LSTM + RSI + Bollinger)
-    prob_down = 1 - prob_up
+    # 5. Lógica de señal con 5 niveles de confianza + puerta de incertidumbre epistémica
+    unc_threshold = get("signals", "uncertainty_threshold") or 0.12
+    prob_down     = 1 - prob_up
 
-    if prob_up >= strong_threshold and rsi < rsi_overbought:
+    if uncertainty is not None and uncertainty > unc_threshold:
+        signal = "ESPERA"
+        reason = f"Ensemble discrepa (σ={uncertainty:.2f} > {unc_threshold}) — señal suprimida"
+    elif prob_up >= strong_threshold and rsi < rsi_overbought:
         signal = "COMPRA_FUERTE"
         reason = f"Alta convicción alcista ({prob_up:.0%}) — RSI no sobrecomprado"
     elif prob_up >= lstm_threshold and rsi < rsi_overbought:
@@ -223,27 +222,28 @@ def check_urgent_threshold() -> tuple[bool, float, str]:
     X, _ = prepare_latest_window(df)
     current_price = df["Close"].iloc[-1]
 
-    model_path = get_latest_transformer_path(ticker_symbol)
     try:
-        model = TransformerWrapper.load(model_path)
+        model_long = get_latest_transformer_ensemble(ticker_symbol)
     except Exception as e:
-        logger.error("check_urgent: no se pudo cargar Transformer: %s", e)
+        logger.error("check_urgent: no se pudo cargar ensemble Transformer: %s", e)
         return False, 0.5, "ESPERA"
 
     try:
         from src.models.xgboost_model import load_xgboost
         from src.models.ensemble import ensemble_predict
-        xgb_model  = load_xgboost(ticker_symbol)
-        tr_short   = None
-        short_path = get_latest_short_transformer_path(ticker_symbol)
-        if short_path:
-            try:
-                tr_short = TransformerWrapper.load(short_path)
-            except Exception:
-                pass
-        prob_up = ensemble_predict(model, xgb_model, X, lstm_short=tr_short)
+        xgb_model = load_xgboost(ticker_symbol)
+        tr_short  = get_latest_short_transformer_ensemble(ticker_symbol)
+        prob_up   = ensemble_predict(model_long, xgb_model, X, lstm_short=tr_short)
     except FileNotFoundError:
-        prob_up = float(model.predict(X, verbose=0)[0, 0])
+        prob_up = float(model_long.predict(X, verbose=0)[0, 0])
+
+    # Suprimir alertas urgentes si el ensemble discrepa
+    if hasattr(model_long, "predict_with_uncertainty"):
+        _, unc_arr = model_long.predict_with_uncertainty(X)
+        unc_threshold = get("signals", "uncertainty_threshold") or 0.12
+        if float(unc_arr[0]) > unc_threshold:
+            logger.info("check_urgent suprimido por alta incertidumbre (σ=%.3f)", float(unc_arr[0]))
+            return False, float(prob_up), "ESPERA"
 
     logger.info("check_urgent: ticker=%s prob_up=%.1f%% precio=%.2f", ticker_symbol, prob_up * 100, current_price)
 

@@ -108,7 +108,7 @@ def cmd_train(args: argparse.Namespace) -> None:
     from src.data.fetch_data import download_googl_data
     from src.features.indicators import calculate_all_indicators
     from src.models.lstm_model import prepare_data, prepare_data_multi
-    from src.models.transformer_model import build_transformer, train_transformer
+    from src.models.transformer_model import build_transformer, train_transformer, train_transformer_ensemble
     from src.utils.config import get
 
     raw_path       = get("data", "raw_path")
@@ -139,30 +139,29 @@ def cmd_train(args: argparse.Namespace) -> None:
     else:
         X_train, X_test, y_train, y_test, _, _ = prepare_data(processed_path)
 
-    # 3. Entrenar Transformer largo (ventana principal)
-    print(f"\nEntrenando Transformer largo (window={X_train.shape[1]}d)...")
-    tf_model, cfg, device = build_transformer(X_train.shape[1], X_train.shape[2])
-    wrapper_long, saved_path = train_transformer(
-        tf_model, cfg, device,
+    # 3. Entrenar ensemble Transformer largo (N semillas, ventana principal)
+    n_seeds = get("transformer", "n_ensemble_seeds") or 3
+    print(f"\nEntrenando ensemble Transformer largo (window={X_train.shape[1]}d, seeds={n_seeds})...")
+    wrapper_long, long_paths = train_transformer_ensemble(
+        X_train.shape[1], X_train.shape[2],
         X_train, y_train, X_test, y_test,
-        ticker=ticker, variant="long",
+        ticker=ticker, variant="long", n_seeds=n_seeds,
     )
-    print(f"\nTransformer largo  guardado en: {saved_path}")
+    print(f"\nEnsemble largo guardado: {len([p for p in long_paths if p])} archivos")
 
-    # 4. Entrenar Transformer corto (ventana 20d) — señales de momentum
+    # 4. Entrenar ensemble Transformer corto (ventana 20d) — señales de momentum
     window_short = get("model", "window_short") or 20
-    print(f"\nEntrenando Transformer corto (window={window_short}d)...")
+    print(f"\nEntrenando ensemble Transformer corto (window={window_short}d, seeds={n_seeds})...")
     if multi_mode:
         Xs_tr, Xs_te, ys_tr, ys_te = prepare_data_multi(all_tickers, window=window_short)
     else:
         Xs_tr, Xs_te, ys_tr, ys_te, _, _ = prepare_data(processed_path, window=window_short)
-    tf_short, cfg_short, dev_short = build_transformer(Xs_tr.shape[1], Xs_tr.shape[2])
-    wrapper_short, short_path = train_transformer(
-        tf_short, cfg_short, dev_short,
+    wrapper_short, short_paths = train_transformer_ensemble(
+        Xs_tr.shape[1], Xs_tr.shape[2],
         Xs_tr, ys_tr, Xs_te, ys_te,
-        ticker=ticker, variant="short",
+        ticker=ticker, variant="short", n_seeds=n_seeds,
     )
-    print(f"Transformer corto  guardado en: {short_path}")
+    print(f"Ensemble corto guardado: {len([p for p in short_paths if p])} archivos")
 
     # 5. Liberar recursos MPS antes de XGBoost (evita crash OMP/pthread en macOS)
     try:

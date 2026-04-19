@@ -105,6 +105,16 @@ class TransformerWrapper:
             json.dump(self._config, f)
         logger.info("Transformer guardado en %s", path)
 
+    @property
+    def val_loss(self) -> float:
+        """Mejor val_loss registrado durante el entrenamiento (menor = mejor)."""
+        return self._config.get("val_loss", float("inf"))
+
+    @property
+    def val_acc(self) -> float:
+        """Accuracy direccional en validación en el mejor epoch (0-1)."""
+        return self._config.get("val_acc", 0.5)
+
     @classmethod
     def load(cls, path: str) -> TransformerWrapper:
         cfg_path = path.replace(".pt", "_config.json")
@@ -254,6 +264,7 @@ def train_transformer(
     )
 
     best_val_loss = float("inf")
+    best_val_acc  = 0.0
     best_state    = None
     no_improve    = 0
 
@@ -290,6 +301,7 @@ def train_transformer(
         # ── Early stopping ────────────────────────────────────────────────────
         if val_loss < best_val_loss:
             best_val_loss = val_loss
+            best_val_acc  = val_acc
             best_state    = {k: v.clone() for k, v in model.state_dict().items()}
             no_improve    = 0
         else:
@@ -303,13 +315,16 @@ def train_transformer(
 
         if no_improve >= patience:
             logger.info(
-                "Early stopping en epoch %d | best val_loss=%.4f", epoch, best_val_loss
+                "Early stopping en epoch %d | best val_loss=%.4f | best val_acc=%.1f%%",
+            epoch, best_val_loss, best_val_acc * 100,
             )
             break
 
     if best_state is not None:
         model.load_state_dict(best_state)
 
+    cfg["val_loss"] = best_val_loss
+    cfg["val_acc"]  = best_val_acc
     wrapper   = TransformerWrapper(model, device, cfg)
     save_path = None
     if save:
@@ -317,6 +332,197 @@ def train_transformer(
         wrapper.save(save_path)
 
     return wrapper, save_path
+
+
+# ── Deep Ensemble ──────────────────────────────────────────────────────────────
+
+class TransformerEnsembleWrapper:
+    """
+    Envuelve N TransformerWrapper entrenados con distintas semillas.
+
+    Interfaz idéntica a TransformerWrapper:
+      .predict(X, verbose=0)          → np.ndarray (n, 1)  — media de las N semillas
+      .predict_with_uncertainty(X)    → (means, stds)  ambos (n,)
+      .input_shape                    → igual que el primer wrapper
+
+    Cuando sólo hay 1 modelo (fallback), std=0 para todos los samples.
+    """
+
+    def __init__(self, wrappers: list):
+        if not wrappers:
+            raise ValueError("TransformerEnsembleWrapper requiere al menos 1 wrapper.")
+        self.wrappers    = wrappers
+        self.input_shape = wrappers[0].input_shape
+
+    def predict(self, X: np.ndarray, verbose: int = 0) -> np.ndarray:
+        preds = np.stack([w.predict(X, verbose=verbose) for w in self.wrappers])
+        return preds.mean(axis=0)  # (n, 1)
+
+    def predict_with_uncertainty(self, X: np.ndarray):
+        """Devuelve (medias, desv. estándar) shape (n,) cada una."""
+        preds = np.stack([w.predict(X, verbose=0).flatten() for w in self.wrappers])
+        return preds.mean(axis=0), preds.std(axis=0)
+
+
+def _ensemble_ts(ticker: str, variant: str, seed: int, ts: str) -> str:
+    return os.path.join(MODELS_DIR, f"{ticker.upper()}_transformer_{variant}_s{seed}_{ts}.pt")
+
+
+def get_latest_transformer_ensemble(ticker: str, variant: str = "long") -> TransformerEnsembleWrapper:
+    """
+    Carga el ensemble de Transformers más reciente (todos los seeds del mismo timestamp).
+    Si no existen modelos con seed, cae en un único modelo (retrocompatibilidad).
+    """
+    t = ticker.upper()
+    seed_candidates = sorted(glob.glob(
+        os.path.join(MODELS_DIR, f"{t}_transformer_{variant}_s[0-9]_*.pt")
+    ))
+
+    if not seed_candidates:
+        # Retrocompatibilidad: modelo individual sin seeds
+        single = get_latest_transformer_path(ticker, variant)
+        logger.debug("Ensemble fallback a modelo individual: %s", single)
+        return TransformerEnsembleWrapper([TransformerWrapper.load(single)])
+
+    # Agrupar por timestamp (últimas 2 partes: YYYYMMDD_HHMM)
+    from collections import defaultdict
+    by_ts: dict[str, list] = defaultdict(list)
+    for path in seed_candidates:
+        base  = os.path.splitext(os.path.basename(path))[0]
+        parts = base.split("_")
+        ts    = f"{parts[-2]}_{parts[-1]}"
+        by_ts[ts].append(path)
+
+    latest_ts  = sorted(by_ts.keys())[-1]
+    seed_paths = sorted(by_ts[latest_ts])
+    all_wrappers = [TransformerWrapper.load(p) for p in seed_paths]
+
+    # Filtrar semillas con val_loss excesivamente alto (modelo divergente)
+    # Threshold: media + 1 desv. estándar de los val_loss
+    losses = [w.val_loss for w in all_wrappers]
+    if len(losses) > 1:
+        mean_l = float(np.mean(losses))
+        std_l  = float(np.std(losses))
+        threshold = mean_l + std_l
+        wrappers = [w for w in all_wrappers if w.val_loss <= threshold]
+        if not wrappers:
+            wrappers = all_wrappers  # fallback: usar todos si todos son malos
+        n_filtered = len(all_wrappers) - len(wrappers)
+        if n_filtered:
+            logger.info(
+                "Ensemble Transformer: %d seed(s) descartadas por val_loss alto (umbral=%.4f)",
+                n_filtered, threshold,
+            )
+    else:
+        wrappers = all_wrappers
+
+    logger.info(
+        "Ensemble Transformer cargado | variant=%s | seeds=%d/%d | ts=%s",
+        variant, len(wrappers), len(all_wrappers), latest_ts,
+    )
+    return TransformerEnsembleWrapper(wrappers)
+
+
+def get_latest_short_transformer_ensemble(ticker: str):
+    """
+    Devuelve el ensemble corto más reciente, o None si no existe ninguno.
+    """
+    t = ticker.upper()
+    seed_candidates = sorted(glob.glob(
+        os.path.join(MODELS_DIR, f"{t}_transformer_short_s[0-9]_*.pt")
+    ))
+
+    if not seed_candidates:
+        # Retrocompatibilidad
+        candidates = sorted(glob.glob(
+            os.path.join(MODELS_DIR, f"{t}_transformer_short_*.pt")
+        ))
+        if not candidates:
+            return None
+        try:
+            return TransformerEnsembleWrapper([TransformerWrapper.load(candidates[-1])])
+        except Exception as e:
+            logger.warning("No se pudo cargar Transformer corto: %s", e)
+            return None
+
+    from collections import defaultdict
+    by_ts: dict[str, list] = defaultdict(list)
+    for path in seed_candidates:
+        base  = os.path.splitext(os.path.basename(path))[0]
+        parts = base.split("_")
+        ts    = f"{parts[-2]}_{parts[-1]}"
+        by_ts[ts].append(path)
+
+    latest_ts  = sorted(by_ts.keys())[-1]
+    wrappers   = [TransformerWrapper.load(p) for p in sorted(by_ts[latest_ts])]
+    return TransformerEnsembleWrapper(wrappers)
+
+
+def train_transformer_ensemble(
+    seq_len: int,
+    n_features: int,
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    X_test: np.ndarray,
+    y_test: np.ndarray,
+    ticker: str = None,
+    variant: str = "long",
+    n_seeds: int = None,
+    epochs: int = None,
+    patience: int = None,
+    save: bool = True,
+) -> tuple[TransformerEnsembleWrapper, list]:
+    """
+    Entrena N Transformers con diferentes semillas aleatorias y los devuelve como ensemble.
+
+    Cada semilla usa el mismo hiperparámetro pero inicialización diferente,
+    lo que reduce la varianza del ensemble y permite medir incertidumbre epistémica:
+    si los N modelos discrepan (std alta), la señal se suprime (ESPERA).
+
+    Args:
+        n_seeds:  Número de semillas (por defecto lee transformer.n_ensemble_seeds del config).
+        save:     Si False, no guarda en disco (útil para walk-forward).
+
+    Returns:
+        (TransformerEnsembleWrapper, lista_de_rutas_guardadas_o_None)
+    """
+    ticker  = (ticker or get("data", "ticker")).upper()
+    n_seeds = n_seeds or get("transformer", "n_ensemble_seeds") or 3
+
+    ts       = datetime.now().strftime("%Y%m%d_%H%M")
+    wrappers = []
+    paths    = []
+
+    logger.info(
+        "Entrenando ensemble Transformer | variant=%s | seeds=%d | ticker=%s",
+        variant, n_seeds, ticker,
+    )
+
+    for seed in range(n_seeds):
+        torch.manual_seed(seed * 137)
+        np.random.seed(seed * 137)
+
+        model, cfg, device = build_transformer(seq_len, n_features)
+        wrapper, _ = train_transformer(
+            model, cfg, device,
+            X_train, y_train, X_test, y_test,
+            ticker=ticker,
+            variant=f"{variant}_s{seed}",
+            epochs=epochs,
+            patience=patience,
+            save=False,
+        )
+
+        save_path = None
+        if save:
+            save_path = _ensemble_ts(ticker, variant, seed, ts)
+            wrapper.save(save_path)
+
+        wrappers.append(wrapper)
+        paths.append(save_path)
+        logger.info("Seed %d/%d lista | variant=%s", seed + 1, n_seeds, variant)
+
+    return TransformerEnsembleWrapper(wrappers), paths
 
 
 # ── Evaluación ─────────────────────────────────────────────────────────────────

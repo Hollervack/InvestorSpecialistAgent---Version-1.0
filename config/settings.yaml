@@ -72,6 +72,7 @@ transformer:
   dropout: 0.2
   learning_rate: 0.0005
   weight_decay: 0.0001
+  n_ensemble_seeds: 1
 indicators:
   rsi_period: 14
   bollinger_period: 20
@@ -82,6 +83,7 @@ signals:
   strong_threshold: 0.7
   rsi_overbought: 70
   rsi_oversold: 30
+  uncertainty_threshold: 0.12
 backtesting:
   start_date: '2022-01-01'
   end_date: null

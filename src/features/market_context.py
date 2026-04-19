@@ -1,19 +1,17 @@
 """
-Features de contexto de mercado: S&P 500 y VIX.
+Features de contexto de mercado: S&P 500, VIX y tipos de interés (TNX).
 
-El modelo LSTM no debería operar en aislamiento sobre GOOGL — el mercado
-general explica una gran parte del movimiento de cualquier acción.
-Estos indicadores dan al modelo información sobre el régimen macro actual:
+  spx_ret_1d   — retorno diario del S&P 500
+  spx_ret_5d   — retorno de la última semana
+  vix          — nivel del VIX (volatilidad implícita)
+  vix_ret_1d   — cambio diario del VIX
+  googl_vs_spx — fuerza relativa GOOGL vs SPX a 1 día
+  tnx_yield    — rendimiento del bono a 10 años (nivel, ej. 4.5)
+  tnx_ret_1d   — cambio diario del rendimiento (subida de tipos = bajada tech)
 
-  spx_ret_1d   — retorno diario del S&P 500 (¿qué hizo el mercado hoy?)
-  spx_ret_5d   — retorno de la última semana (tendencia a corto plazo)
-  vix          — nivel del VIX (miedo/volatilidad implícita del mercado)
-  vix_ret_1d   — cambio diario del VIX (¿aumenta o disminuye el miedo?)
-  googl_vs_spx — fuerza relativa GOOGL vs SPX a 1 día (outperformance)
-
-Si la descarga de SPX/VIX falla (sin red, etc.), las columnas se rellenan
-con NaN y el pipeline continúa — el dropna() posterior las eliminará
-solo si quedan valores ausentes relevantes.
+El TNX es una señal macro clave para tech: cuando los tipos suben, el
+valor presente de los beneficios futuros (que tech tiene a largo plazo) cae,
+presionando las valoraciones. GOOGL cayó ~40% en 2022 con la subida de tipos.
 """
 from __future__ import annotations
 
@@ -30,6 +28,8 @@ MARKET_CONTEXT_COLUMNS = [
     "vix",
     "vix_ret_1d",
     "googl_vs_spx",
+    "tnx_yield",
+    "tnx_ret_1d",
 ]
 
 
@@ -80,15 +80,17 @@ def add_market_context(df: pd.DataFrame) -> pd.DataFrame:
         import yfinance as yf
 
         logger.debug(
-            "Descargando SPX y VIX (%s → %s)...",
+            "Descargando SPX, VIX y TNX (%s → %s)...",
             df.index.min().date(), df.index.max().date(),
         )
 
         spx_raw = yf.Ticker("^GSPC").history(start=start, end=end)["Close"]
         vix_raw = yf.Ticker("^VIX").history(start=start, end=end)["Close"]
+        tnx_raw = yf.Ticker("^TNX").history(start=start, end=end)["Close"]
 
         spx = _strip_tz(spx_raw).reindex(df.index).ffill()
         vix = _strip_tz(vix_raw).reindex(df.index).ffill()
+        tnx = _strip_tz(tnx_raw).reindex(df.index).ffill()
 
         if spx.isna().all() or vix.isna().all():
             logger.warning("SPX o VIX vacíos tras alinear con el índice — omitiendo contexto.")
@@ -104,6 +106,12 @@ def add_market_context(df: pd.DataFrame) -> pd.DataFrame:
 
         # ── Fuerza relativa GOOGL vs SPX ──────────────────────────────────
         df["googl_vs_spx"] = df["Close"].pct_change(1) - df["spx_ret_1d"]
+
+        # ── TNX (10Y Treasury yield) ──────────────────────────────────────
+        # tnx_yield: nivel del tipo (ej. 4.5). Tipos altos = headwind para tech.
+        # tnx_ret_1d: variación diaria del yield. Subida brusca = presión bajista.
+        df["tnx_yield"]  = tnx
+        df["tnx_ret_1d"] = tnx.pct_change(1)
 
         nan_count = df[MARKET_CONTEXT_COLUMNS].isna().any(axis=1).sum()
         logger.debug(

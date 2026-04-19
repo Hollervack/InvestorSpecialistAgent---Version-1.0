@@ -25,20 +25,54 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
-def _resolve_weights(weights, has_short: bool):
-    """Devuelve (w_long, w_xgb, w_short) normalizados a suma 1."""
+_ACC_THRESHOLD = 0.505  # Transformer debe superar este accuracy para contribuir al ensemble
+
+
+def _transformer_weight(model, base_weight: float) -> float:
+    """Devuelve 0.0 si el modelo no supera el umbral de accuracy; base_weight si sí."""
+    if model is None:
+        return 0.0
+    val_acc = getattr(model, "val_acc", None)
+    if val_acc is None:
+        # Compatibilidad con modelos viejos sin val_acc guardado
+        first = getattr(model, "wrappers", None)
+        if first:
+            val_acc = getattr(first[0], "val_acc", 0.5)
+        else:
+            val_acc = getattr(model, "_config", {}).get("val_acc", 0.5)
+    if val_acc < _ACC_THRESHOLD:
+        logger.info(
+            "Transformer con val_acc=%.1f%% < %.1f%% → peso en ensemble = 0",
+            val_acc * 100, _ACC_THRESHOLD * 100,
+        )
+        return 0.0
+    return base_weight
+
+
+def _resolve_weights(weights, has_short: bool, lstm_long=None, lstm_short=None):
+    """Devuelve (w_long, w_xgb, w_short) normalizados a suma 1.
+
+    Si algún Transformer tiene val_acc < _ACC_THRESHOLD, su peso se fija a 0
+    y el resto se renormaliza. Esto evita que un Transformer anti-informativo
+    degrade las predicciones de XGBoost.
+    """
     if weights is not None:
         w = list(weights)
     else:
         w = [float(x) for x in get("model", "ensemble_weights")]
 
     if has_short and len(w) >= 3:
-        w_long, w_xgb, w_short = w[0], w[1], w[2]
+        w_long_base, w_xgb, w_short_base = w[0], w[1], w[2]
     else:
-        w_long, w_xgb = w[0], w[1]
-        w_short = 0.0
+        w_long_base, w_xgb = w[0], w[1]
+        w_short_base = 0.0
+
+    w_long  = _transformer_weight(lstm_long,  w_long_base)
+    w_short = _transformer_weight(lstm_short, w_short_base)
 
     total = w_long + w_xgb + w_short
+    if total == 0:
+        total = 1.0  # fallback de seguridad
     return w_long / total, w_xgb / total, w_short / total
 
 
@@ -62,9 +96,11 @@ def ensemble_predict(
     Returns:
         prob_up: probabilidad combinada de subida ≥ target_min_pct (0-1).
     """
-    w_long, w_xgb, w_short = _resolve_weights(weights, lstm_short is not None)
+    w_long, w_xgb, w_short = _resolve_weights(
+        weights, lstm_short is not None, lstm_long=lstm_long, lstm_short=lstm_short
+    )
 
-    prob_long = float(lstm_long.predict(X_lstm, verbose=0)[0, 0])
+    prob_long = float(lstm_long.predict(X_lstm, verbose=0)[0, 0]) if w_long > 0 else 0.0
 
     X_xgb    = build_xgb_features(X_lstm)
     prob_xgb = float(xgb_model.predict_proba(X_xgb)[0, 1])
@@ -105,9 +141,11 @@ def ensemble_predict_batch(
     Returns:
         array (n_samples,) con probabilidades combinadas.
     """
-    w_long, w_xgb, w_short = _resolve_weights(weights, lstm_short is not None)
+    w_long, w_xgb, w_short = _resolve_weights(
+        weights, lstm_short is not None, lstm_long=lstm_long, lstm_short=lstm_short
+    )
 
-    probs_long = lstm_long.predict(X_lstm, verbose=0).flatten()
+    probs_long = lstm_long.predict(X_lstm, verbose=0).flatten() if w_long > 0 else np.zeros(len(X_lstm))
     X_xgb      = build_xgb_features(X_lstm)
     probs_xgb  = xgb_model.predict_proba(X_xgb)[:, 1]
 
