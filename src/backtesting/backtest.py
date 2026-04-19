@@ -39,25 +39,28 @@ SELL_SIGNALS = {"VENDE", "VENDE_FUERTE"}
 
 
 def _load_ensemble_models(ticker: str):
-    """Carga LSTM-largo, XGBoost y (opcional) LSTM-corto. Devuelve (lstm_long, xgb, lstm_short)."""
-    from tensorflow.keras.models import load_model
-    from src.models.lstm_model import get_latest_model_path, get_latest_short_model_path
+    """Carga Transformer-largo, XGBoost y (opcional) Transformer-corto."""
+    from src.models.transformer_model import (
+        TransformerWrapper,
+        get_latest_transformer_path,
+        get_latest_short_transformer_path,
+    )
     from src.models.xgboost_model import load_xgboost
 
-    lstm_long  = load_model(get_latest_model_path(ticker))
+    model_long = TransformerWrapper.load(get_latest_transformer_path(ticker))
     xgb_model  = load_xgboost(ticker)
 
-    lstm_short = None
-    short_path = get_latest_short_model_path(ticker)
+    model_short = None
+    short_path  = get_latest_short_transformer_path(ticker)
     if short_path:
         try:
-            lstm_short = load_model(short_path)
+            model_short = TransformerWrapper.load(short_path)
         except Exception as e:
-            logger.warning("No se pudo cargar LSTM corto: %s", e)
+            logger.warning("No se pudo cargar Transformer corto: %s", e)
 
-    n = 3 if lstm_short is not None else 2
+    n = 3 if model_short is not None else 2
     logger.info("Modelos cargados para backtest ensemble (%d modelos)", n)
-    return lstm_long, xgb_model, lstm_short
+    return model_long, xgb_model, model_short
 
 
 def _build_windows(df: pd.DataFrame, window: int, features: list[str], n_bars: int) -> np.ndarray:
