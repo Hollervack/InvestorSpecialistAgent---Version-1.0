@@ -41,5 +41,5 @@ datasets==4.8.4
 pytest==8.3.5
 
 # ── Visualización (solo análisis local, opcional en VPS) ─────────────────────
-# matplotlib==3.10.8
-# streamlit==1.45.0
+matplotlib==3.10.8
+streamlit==1.45.0
