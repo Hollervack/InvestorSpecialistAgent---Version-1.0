@@ -6,9 +6,10 @@ services:
     command: ["schedule", "--ticker", "GOOGL"]
     env_file: .env           # TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID
     volumes:
-      - ./data:/app/data     # persistir datos descargados y señales
-      - ./logs:/app/logs     # persistir logs
+      - ./data:/app/data               # persistir datos descargados y señales
+      - ./logs:/app/logs               # persistir logs
       - ./src/models:/app/src/models   # persistir modelos entrenados
+      - hf_cache:/app/cache/huggingface  # caché FinBERT (~500 MB, persistida)
     restart: unless-stopped
 
   # ── Dashboard Streamlit ─────────────────────────────────────────────────────
@@ -24,6 +25,10 @@ services:
       - ./data:/app/data
       - ./logs:/app/logs
       - ./src/models:/app/src/models
+      - hf_cache:/app/cache/huggingface
     depends_on:
       - agent
     restart: unless-stopped
+
+volumes:
+  hf_cache:

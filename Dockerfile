@@ -4,7 +4,8 @@ FROM python:3.11-slim
 # Variables de entorno para Python
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app
+    PYTHONPATH=/app \
+    HF_HOME=/app/cache/huggingface
 
 WORKDIR /app
 
@@ -15,14 +16,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Instalar dependencias Python primero (capa cacheable)
 COPY requirements.txt .
+# PyTorch CPU debe instalarse antes que el resto (sin index CUDA)
+RUN pip install --no-cache-dir torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copiar el código fuente
 COPY config/ config/
 COPY src/    src/
 
-# Crear directorios de datos y logs (los datos reales se montan como volumen)
-RUN mkdir -p data/raw data/processed logs
+# Crear directorios de datos, logs y caché HuggingFace
+RUN mkdir -p data/raw data/processed logs cache/huggingface
 
 # Usuario no root para mayor seguridad
 RUN useradd --create-home agent
