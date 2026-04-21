@@ -22,6 +22,11 @@ from src.models.xgboost_model import build_xgb_features
 from src.utils.config import get
 from src.utils.logger import get_logger
 
+# Import lazy para evitar dependencia circular en el módulo
+def _meta_predict_fn():
+    from src.models.meta_learner import meta_predict
+    return meta_predict
+
 logger = get_logger(__name__)
 
 
@@ -82,20 +87,24 @@ def ensemble_predict(
     X_lstm: np.ndarray,
     lstm_short=None,
     weights=None,
+    meta_learner=None,
 ) -> float:
     """
     Combina LSTM-largo, XGBoost y (opcionalmente) LSTM-corto en una probabilidad.
 
     Args:
-        lstm_long:  Modelo Keras LSTM de ventana larga (60d).
-        xgb_model:  XGBClassifier entrenado.
-        X_lstm:     Ventana normalizada shape (1, window_long, n_features).
-        lstm_short: Modelo Keras LSTM de ventana corta (20d). Opcional.
-        weights:    Secuencia (w_long, w_xgb, w_short). Si None, lee del config.
+        lstm_long:    Modelo Transformer de ventana larga.
+        xgb_model:    XGBClassifier entrenado.
+        X_lstm:       Ventana normalizada shape (1, window_long, n_features).
+        lstm_short:   Modelo Transformer de ventana corta. Opcional.
+        weights:      Secuencia (w_long, w_xgb, w_short). Si None, lee del config.
+        meta_learner: Tupla (model, scaler) del meta-learner. Si se pasa,
+                      reemplaza la combinación por pesos fijos.
 
     Returns:
         prob_up: probabilidad combinada de subida ≥ target_min_pct (0-1).
     """
+    # Predicciones individuales de cada modelo base
     w_long, w_xgb, w_short = _resolve_weights(
         weights, lstm_short is not None, lstm_long=lstm_long, lstm_short=lstm_short
     )
@@ -105,16 +114,36 @@ def ensemble_predict(
     X_xgb    = build_xgb_features(X_lstm)
     prob_xgb = float(xgb_model.predict_proba(X_xgb)[0, 1])
 
-    prob_combined = w_long * prob_long + w_xgb * prob_xgb
-
+    prob_short_val = 0.0
     if lstm_short is not None and w_short > 0:
-        short_window = lstm_short.input_shape[1]
-        X_short      = X_lstm[:, -short_window:, :]
-        prob_short   = float(lstm_short.predict(X_short, verbose=0)[0, 0])
-        prob_combined += w_short * prob_short
+        short_window   = lstm_short.input_shape[1]
+        X_short        = X_lstm[:, -short_window:, :]
+        prob_short_val = float(lstm_short.predict(X_short, verbose=0)[0, 0])
+
+    # ── Meta-learner (stacking) ─────────────────────────────────────────────
+    if meta_learner is not None:
+        ml_model, ml_scaler = meta_learner
+        p_short_arr = np.array([prob_short_val])
+        prob_combined = float(_meta_predict_fn()(
+            ml_model, ml_scaler,
+            np.array([prob_long]),
+            np.array([prob_xgb]),
+            X_lstm,
+            probs_short=p_short_arr,
+        )[0])
+        logger.debug(
+            "Meta-learner | long=%.3f | xgb=%.3f | short=%.3f | combined=%.3f",
+            prob_long, prob_xgb, prob_short_val, prob_combined,
+        )
+        return prob_combined
+
+    # ── Fallback: promedio ponderado (pesos fijos) ──────────────────────────
+    prob_combined = w_long * prob_long + w_xgb * prob_xgb
+    if lstm_short is not None and w_short > 0:
+        prob_combined += w_short * prob_short_val
         logger.debug(
             "Ensemble 3-modelo | long=%.3f (×%.2f) | xgb=%.3f (×%.2f) | short=%.3f (×%.2f) | combined=%.3f",
-            prob_long, w_long, prob_xgb, w_xgb, prob_short, w_short, prob_combined,
+            prob_long, w_long, prob_xgb, w_xgb, prob_short_val, w_short, prob_combined,
         )
     else:
         logger.debug(
@@ -131,12 +160,15 @@ def ensemble_predict_batch(
     X_lstm: np.ndarray,
     lstm_short=None,
     weights=None,
+    meta_learner=None,
 ) -> np.ndarray:
     """
     Versión batch de ensemble_predict para calibración, backtest y walk-forward.
 
     Args:
-        X_lstm: shape (n_samples, window_long, n_features).
+        X_lstm:       shape (n_samples, window_long, n_features).
+        meta_learner: Tupla (model, scaler). Si se pasa, usa stacking en lugar
+                      de pesos fijos.
 
     Returns:
         array (n_samples,) con probabilidades combinadas.
@@ -149,12 +181,24 @@ def ensemble_predict_batch(
     X_xgb      = build_xgb_features(X_lstm)
     probs_xgb  = xgb_model.predict_proba(X_xgb)[:, 1]
 
-    combined = w_long * probs_long + w_xgb * probs_xgb
-
+    probs_short = None
     if lstm_short is not None and w_short > 0:
         short_window = lstm_short.input_shape[1]
         X_short      = X_lstm[:, -short_window:, :]
         probs_short  = lstm_short.predict(X_short, verbose=0).flatten()
-        combined    += w_short * probs_short
+
+    # ── Meta-learner (stacking) ─────────────────────────────────────────────
+    if meta_learner is not None:
+        ml_model, ml_scaler = meta_learner
+        return _meta_predict_fn()(
+            ml_model, ml_scaler,
+            probs_long, probs_xgb, X_lstm,
+            probs_short=probs_short,
+        )
+
+    # ── Fallback: promedio ponderado (pesos fijos) ──────────────────────────
+    combined = w_long * probs_long + w_xgb * probs_xgb
+    if probs_short is not None:
+        combined += w_short * probs_short
 
     return combined

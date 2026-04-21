@@ -189,6 +189,35 @@ def cmd_train(args: argparse.Namespace) -> None:
     print(f"Calibrador         guardado en: {cal_path}")
     print(f"Brier score: {brier_raw:.4f} → {brier_cal:.4f}  ({mejora:+.1f}%)\n")
 
+    # 8. Meta-learner de stacking (LogisticRegression sobre predicciones base + régimen)
+    from src.models.meta_learner import train_meta_learner
+
+    logger.info("Entrenando meta-learner de stacking...")
+    print("\nEntrenando meta-learner (LogisticRegression stacking)...")
+
+    # Predicciones individuales de cada modelo base sobre el test set
+    _probs_long_te = wrapper_long.predict(X_test, verbose=0).flatten() if wrapper_long else None
+    _X_xgb_te      = X_test[:, -1, :]
+    _probs_xgb_te  = xgb_model.predict_proba(_X_xgb_te)[:, 1]
+
+    _probs_short_te = None
+    if wrapper_short is not None:
+        _sw = wrapper_short.input_shape[1]
+        _probs_short_te = wrapper_short.predict(X_test[:, -_sw:, :], verbose=0).flatten()
+
+    if _probs_long_te is None:
+        _probs_long_te = _probs_xgb_te  # fallback si Transformer excluido
+
+    _, _, meta_path = train_meta_learner(
+        probs_long=_probs_long_te,
+        probs_xgb=_probs_xgb_te,
+        X_lstm=X_test,
+        y=y_test,
+        ticker=ticker,
+        probs_short=_probs_short_te,
+    )
+    print(f"Meta-learner       guardado en: {meta_path}\n")
+
 
 def cmd_signal(args: argparse.Namespace) -> None:
     ticker = _resolve_ticker(args.ticker)
@@ -710,12 +739,34 @@ def cmd_schedule(args: argparse.Namespace) -> None:
             _urgent["last_ts"]     = now
             logger.info("Alerta urgente enviada: %s prob_up=%.1f%%", signal, prob_up * 100)
 
+    def _retrain_check():
+        """Comprueba hit rate semanal y reenttrena si es necesario."""
+        logger.info("Scheduler: comprobando hit rate para posible reentrenamiento (%s)", ticker)
+        try:
+            from src.database.performance_tracker import check_and_retrain
+            result = check_and_retrain(
+                ticker=ticker,
+                recent_n=30,
+                extra_tickers=getattr(args, "extra_tickers", None) or [],
+            )
+            if result["triggered"]:
+                logger.warning(
+                    "Reentrenamiento disparado: hit_rate=%.1f%% | %s",
+                    result["hit_rate"] * 100, result["message"],
+                )
+        except Exception as e:
+            logger.error("Error en check_and_retrain: %s", e)
+
     for hora in run_times:
         schedule.every().day.at(hora).do(_job)
         logger.info("Programado: %s a las %s", ticker, hora)
 
     schedule.every(check_min).minutes.do(_urgent_check)
     logger.info("Check urgente programado cada %d min durante horario de mercado", check_min)
+
+    # Check de reentrenamiento automático: cada lunes a las 16:00 (después del cierre)
+    schedule.every().monday.at("16:00").do(_retrain_check)
+    logger.info("Check de reentrenamiento automático: cada lunes a las 16:00")
 
     while True:
         schedule.run_pending()

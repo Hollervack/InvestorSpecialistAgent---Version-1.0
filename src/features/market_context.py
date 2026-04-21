@@ -109,9 +109,11 @@ def add_market_context(df: pd.DataFrame) -> pd.DataFrame:
 
         # ── TNX (10Y Treasury yield) ──────────────────────────────────────
         # tnx_yield: nivel del tipo (ej. 4.5). Tipos altos = headwind para tech.
-        # tnx_ret_1d: variación diaria del yield. Subida brusca = presión bajista.
+        # tnx_ret_1d: cambio absoluto diario en basis points (ej. +5 bps).
+        # Usamos diff() en lugar de pct_change() porque el yield es no estacionario
+        # en niveles pero sí estacionario en cambios absolutos.
         df["tnx_yield"]  = tnx
-        df["tnx_ret_1d"] = tnx.pct_change(1)
+        df["tnx_ret_1d"] = tnx.diff(1) * 100
 
         nan_count = df[MARKET_CONTEXT_COLUMNS].isna().any(axis=1).sum()
         logger.debug(

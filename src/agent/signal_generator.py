@@ -99,14 +99,22 @@ def generate_signal():
     try:
         from src.models.xgboost_model import load_xgboost
         from src.models.ensemble import ensemble_predict
-        xgb_model  = load_xgboost(ticker_symbol)
-        tr_short   = get_latest_short_transformer_ensemble(ticker_symbol)
-        n_models   = 2 + (1 if tr_short is not None else 0)
-        prob_up    = ensemble_predict(model_long, xgb_model, X, lstm_short=tr_short)
+        from src.models.meta_learner import load_meta_learner
+        xgb_model    = load_xgboost(ticker_symbol)
+        tr_short     = get_latest_short_transformer_ensemble(ticker_symbol)
+        meta_learner = load_meta_learner(ticker_symbol)
+        n_models     = 2 + (1 if tr_short is not None else 0)
+        prob_up      = ensemble_predict(
+            model_long, xgb_model, X,
+            lstm_short=tr_short,
+            meta_learner=meta_learner,
+        )
+        mode_str = "meta-learner" if meta_learner is not None else "pesos fijos"
         logger.info(
-            "Predicción: ensemble %d grupos (Transformer×%d + XGBoost%s)",
+            "Predicción: ensemble %d grupos (Transformer×%d + XGBoost%s) [%s]",
             n_models, len(model_long.wrappers),
             f" + Transformer-corto×{len(tr_short.wrappers)}" if tr_short else "",
+            mode_str,
         )
     except FileNotFoundError:
         prob_up = float(model_long.predict(X, verbose=0)[0, 0])
