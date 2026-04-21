@@ -1,28 +1,45 @@
-joblib==1.4.2
-optuna==4.2.1
-python-dotenv==1.0.1
-shap==0.46.0
-matplotlib==3.10.8
+# ── Core ML ───────────────────────────────────────────────────────────────────
+# NOTA VPS: instalar PyTorch CPU antes de este fichero:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch==2.11.0
 numpy==1.26.4
-pandas==2.2.3
-pytest==8.3.5
-pyyaml==6.0.2
-requests==2.33.1
-schedule==1.2.2
 scikit-learn==1.8.0
-streamlit==1.45.0
-tensorflow==2.16.2
 xgboost==2.1.4
+joblib==1.4.2
+scipy==1.17.1
+
+# ── Datos y features ──────────────────────────────────────────────────────────
+pandas==2.2.3
 yfinance==1.2.1
-# Fase 4 — Sentiment
+
+# ── NLP / Sentiment (FinBERT) ─────────────────────────────────────────────────
 transformers==5.5.4
 tokenizers==0.22.2
 safetensors==0.7.0
 huggingface-hub==1.11.0
-torch==2.11.0
 filelock==3.28.0
-fsspec==2026.3.0
+fsspec==2026.2.0
 regex==2026.4.4
-# Fase C — Sentiment histórico
-nltk==3.9.1
-datasets==3.5.1
+
+# ── Configuración y utilidades ────────────────────────────────────────────────
+PyYAML==6.0.2
+python-dotenv==1.0.1
+requests==2.33.1
+schedule==1.2.2
+
+# ── Hyperparameter tuning ─────────────────────────────────────────────────────
+optuna==4.2.1
+
+# ── Explainability ────────────────────────────────────────────────────────────
+shap==0.46.0
+
+# ── Sentiment histórico ───────────────────────────────────────────────────────
+nltk==3.9.4
+datasets==4.8.4
+
+# ── Testing ───────────────────────────────────────────────────────────────────
+pytest==8.3.5
+
+# ── Visualización (solo análisis local, opcional en VPS) ─────────────────────
+# matplotlib==3.10.8
+# streamlit==1.45.0
