@@ -1,6 +1,6 @@
 # InvestorSpecialistAgent
 
-Sistema de análisis de inversión automatizado que combina un modelo LSTM con XGBoost, 37 indicadores técnicos y alertas por Telegram. Sin dependencia de APIs de IA de terceros.
+Sistema de análisis de inversión automatizado que combina un Transformer PyTorch con XGBoost, un meta-learner de stacking, 34 indicadores técnicos + sentimiento FinBERT, y alertas por Telegram.
 
 ---
 
@@ -28,40 +28,52 @@ Sistema de análisis de inversión automatizado que combina un modelo LSTM con X
 InvestorSpecialistAgent analiza datos de mercado en tiempo real para generar señales de inversión diarias (COMPRA / VENDE / ESPERA) con 5 niveles de convicción. El sistema:
 
 - Descarga datos históricos OHLCV de Yahoo Finance
-- Calcula 37 features técnicas (RSI, Bollinger, Elliott Waves, VIX, earnings, sector)
-- Entrena un ensemble LSTM + XGBoost
+- Calcula 34 features técnicas (RSI, Bollinger, Elliott Waves, VIX, QQQ, earnings, sentiment)
+- Entrena un ensemble Transformer-largo + XGBoost + Transformer-corto con meta-learner de stacking
 - Genera probabilidades de subida/bajada en un horizonte de 3 días
-- Valida las señales históricamente con backtest y walk-forward
+- Aplica umbral de incertidumbre epistémica (std ensemble > 0.12 → ESPERA)
+- Valida históricamente con backtest y walk-forward
+- Se reentena automáticamente si el hit rate reciente cae por debajo del 55%
 - Envía alertas formateadas por Telegram
-- Evalúa automáticamente la precisión de cada señal pasado el horizonte
+
+**Resultados backtest 2022-2026 (Fase E, meta-learner):**
+hit_rate=64.1% | return=+551% | Sharpe=5.42 | max_dd=-22.5% | vs Buy&Hold +221%
 
 ---
 
 ## Arquitectura
 
 ```
-                          ┌─────────────────────────────┐
-                          │         ENSEMBLE             │
-  Datos históricos        │                              │
-  (2 años OHLCV)   ──→   │  LSTM  (60 días, 37 feat.)  │
-        +          ──→   │    ×0.5                       │──→  prob_up ∈ [0,1]
-  37 indicadores   ──→   │  XGBoost (último día)         │
-                          │    ×0.5                       │
-                          └─────────────────────────────┘
-                                        │
-                          ┌─────────────▼─────────────┐
-                          │       LÓGICA DE SEÑAL      │
-                          │  RSI + Bollinger + umbral  │
-                          └─────────────┬─────────────┘
-                                        │
-                          ┌─────────────▼─────────────┐
-                          │   SQLite + Telegram alert  │
-                          └───────────────────────────┘
+                     ┌──────────────────────────────────────────┐
+                     │               ENSEMBLE                    │
+  Datos históricos   │                                           │
+  (2 años OHLCV)  →  │  Transformer-largo  (window=40, 34 feat) │
+       +           →  │  Transformer-corto  (window=20, 34 feat) │ → [prob_long, prob_xgb, prob_short]
+  34 indicadores  →  │  XGBoost            (último día)          │
+  + sentimiento   →  │                                           │
+                     └──────────────────────────────────────────┘
+                                          │
+                          ┌───────────────▼───────────────┐
+                          │       META-LEARNER             │
+                          │  LogisticRegression stacking   │
+                          │  (rsi, vix, ma200, vol...)     │──→ prob_final ∈ [0,1]
+                          └───────────────┬───────────────┘
+                                          │
+                          ┌───────────────▼───────────────┐
+                          │       LÓGICA DE SEÑAL          │
+                          │  umbral + RSI + Bollinger      │
+                          │  std > 0.12 → ESPERA           │
+                          └───────────────┬───────────────┘
+                                          │
+                          ┌───────────────▼───────────────┐
+                          │   SQLite + Telegram alert      │
+                          └───────────────────────────────┘
 ```
 
-**LSTM** aprende patrones temporales en secuencias de 60 días.  
-**XGBoost** aprende interacciones no lineales entre las features del día más reciente.  
-La fusión ponderada reduce la varianza de las predicciones al combinar errores parcialmente incorrelados.
+**Transformer** (PyTorch, MPS/CPU) aprende patrones temporales con atención multi-cabeza.  
+**XGBoost** aprende interacciones no lineales sobre las features del día más reciente.  
+**Meta-learner** (stacking) aprende cuándo confiar en cada modelo según el régimen de mercado (VIX, RSI, MA200, volatilidad). Reemplaza pesos fijos — fallback a [0.30, 0.55, 0.15] si no existe modelo entrenado.  
+**Gating automático**: un Transformer se excluye del ensemble si su val_acc < 50.5%.
 
 ---
 
@@ -76,10 +88,16 @@ cd InvestorSpecialistAgent
 python -m venv venv
 source venv/bin/activate  # Windows: venv\Scripts\activate
 
-# 3. Instalar dependencias
+# 3. Instalar PyTorch (VPS CPU / macOS MPS)
+# CPU:
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+# macOS con Apple Silicon (MPS):
+pip install torch
+
+# 4. Instalar el resto de dependencias
 pip install -r requirements.txt
 
-# 4. Configurar variables de entorno
+# 5. Configurar variables de entorno
 cp .env.example .env
 # Editar .env con tus credenciales de Telegram
 ```
@@ -95,44 +113,51 @@ TELEGRAM_CHAT_ID=<tu chat id>
 
 ## Configuración
 
-Todos los parámetros del sistema viven en `config/settings.yaml`. No es necesario tocar el código para cambiar el ticker, los umbrales o los hiperparámetros.
+Todos los parámetros del sistema viven en `config/settings.yaml`.
 
 ```yaml
 data:
-  ticker: GOOGL              # Activo a analizar
+  ticker: GOOGL
   start_date: "2018-01-01"
-  period_live: "2y"          # Ventana de descarga para señales en vivo
+  period_live: "2y"
   raw_path: data/raw/{ticker}_raw.csv
   processed_path: data/processed/{ticker}_processed.csv
 
 model:
-  window: 60                 # Días de lookback del LSTM
-  train_split: 0.8           # 80% train / 20% test
-  target_horizon: 3          # Días a futuro para el target
-  target_min_pct: 0.01       # Movimiento mínimo para etiquetar como subida (1%)
-  lstm_units: [128, 64]      # Unidades por capa LSTM
-  dense_units: 32
-  dropout: 0.2
-  batch_size: 32
-  epochs: 1000
-  early_stopping_patience: 20
-  ensemble_weights: [0.5, 0.5]  # Pesos LSTM / XGBoost
+  window: 40                    # Lookback Transformer-largo
+  window_short: 20              # Lookback Transformer-corto
+  train_split: 0.8
+  target_horizon: 3             # Días a futuro para el target
+  target_min_pct: 0.01
+  # Transformer
+  d_model: 32
+  n_heads: 4
+  n_layers: 2
+  d_ff: 64
+  learning_rate: 0.0005
+  n_ensemble_seeds: 1
+  # XGBoost
+  n_estimators: 450
+  max_depth: 3
+  xgb_learning_rate: 0.08589
+  subsample: 0.7
+  colsample_bytree: 0.6
 
 signals:
-  lstm_threshold: 0.60       # Prob ≥ 0.60 → COMPRA / ≤ 0.40 → VENDE
-  strong_threshold: 0.70     # Prob ≥ 0.70 → COMPRA FUERTE / ≤ 0.30 → VENDE FUERTE
+  lstm_threshold: 0.60          # Prob ≥ 0.60 → COMPRA / ≤ 0.40 → VENDE
+  strong_threshold: 0.70        # Prob ≥ 0.70 → COMPRA_FUERTE / ≤ 0.30 → VENDE_FUERTE
+  uncertainty_threshold: 0.12   # std ensemble > 0.12 → ESPERA
   rsi_overbought: 70
   rsi_oversold: 30
 
 scheduler:
-  run_time: "15:00"          # Hora de ejecución diaria
+  run_time: "15:00"
   timezone: "Europe/Madrid"
+  retrain_weekday: 0            # 0=lunes, hora 16:00
 
 database:
   path: data/signals.db
 ```
-
-El comando `tune` sobreescribe automáticamente los hiperparámetros del modelo con los valores óptimos encontrados por Optuna.
 
 ---
 
@@ -143,15 +168,16 @@ Todos los comandos se ejecutan con `python -m src.main <comando> [opciones]`.
 ### `train` — Entrenar el modelo
 
 ```bash
-python -m src.main train --ticker GOOGL
+python -m src.main train --ticker GOOGL --extra-tickers AAPL MSFT NVDA
 ```
 
-Descarga los datos, calcula los 37 indicadores, entrena LSTM + XGBoost y guarda los modelos con timestamp.
+Descarga datos, calcula 34 indicadores, entrena Transformer-largo + XGBoost + Transformer-corto + meta-learner y guarda los modelos con timestamp.
 
 **Salida:**
-- `src/models/GOOGL_lstm_YYYYMMDD_HHMM.keras`
-- `src/models/GOOGL_xgb_YYYYMMDD_HHMM.pkl`
-- Log con accuracy de test y best_iteration de XGBoost
+- `src/models/GOOGL_transformer_{ts}.pt` (largo y corto)
+- `src/models/GOOGL_xgb_{ts}.pkl`
+- `src/models/GOOGL_meta_learner_{ts}.pkl`
+- Log con accuracy de test, val_acc de Transformers y best_iteration de XGBoost
 
 ---
 
@@ -161,7 +187,17 @@ Descarga los datos, calcula los 37 indicadores, entrena LSTM + XGBoost y guarda 
 python -m src.main signal --ticker GOOGL
 ```
 
-Descarga datos frescos, carga los modelos más recientes, genera la predicción del ensemble y envía el resultado por Telegram. Antes de generar la señal evalúa cualquier señal pendiente del historial.
+Descarga datos frescos, carga los modelos más recientes, genera la predicción del ensemble vía meta-learner y envía el resultado por Telegram. Antes evalúa señales pendientes del historial.
+
+---
+
+### `simulate` — Paper trading
+
+```bash
+python -m src.main simulate --ticker GOOGL --start 2024-01-01
+```
+
+Simula paper trading sobre datos históricos siguiendo las señales del ensemble completo (con meta-learner). Útil para validar el sistema antes de operar con dinero real.
 
 ---
 
@@ -171,26 +207,22 @@ Descarga datos frescos, carga los modelos más recientes, genera la predicción 
 python -m src.main tune --ticker GOOGL --trials 50 --mode both
 ```
 
-Búsqueda bayesiana con Optuna. Optimiza simultáneamente LSTM y XGBoost. Al terminar escribe los mejores parámetros en `config/settings.yaml`.
+Búsqueda bayesiana con Optuna. Optimiza simultáneamente Transformer y XGBoost. Al terminar escribe los mejores parámetros en `config/settings.yaml`.
 
 | Opción | Descripción | Default |
 |--------|-------------|---------|
 | `--trials` | Trials por modelo | 30 |
 | `--mode` | `lstm`, `xgboost` o `both` | `both` |
 
-Espacio de búsqueda LSTM: `window` ∈ {40,50,60,70,80,90}, `lstm_units_1` ∈ {64,128,192,256}, `lstm_units_2` ∈ {32,64,96,128}, `dense_units` ∈ {16,32,64}, `dropout` ∈ [0.1, 0.4], `learning_rate` ∈ [1e-4, 1e-2].
-
-Tras el tune, reentrenar con `train` para aplicar los nuevos parámetros.
-
 ---
 
 ### `backtest` — Validación histórica
 
 ```bash
-python -m src.main backtest --ticker GOOGL --start 2023-01-01 --end 2024-01-01
+python -m src.main backtest --ticker GOOGL --start 2022-01-01 --end 2026-01-01
 ```
 
-Simula el sistema sobre datos históricos. Usa RSI + Bollinger como reglas de señal (no requiere modelo entrenado). Calcula:
+Simula el sistema completo (ensemble + meta-learner) sobre datos históricos. Calcula:
 
 - Tasa de acierto (señales accionables, excluye ESPERA)
 - Retorno medio por operación y retorno acumulado
@@ -211,14 +243,22 @@ Simula el sistema sobre datos históricos. Usa RSI + Bollinger como reglas de se
 python -m src.main walkforward --ticker GOOGL --step quarterly --min-train 500
 ```
 
-Entrena y evalúa el LSTM de forma secuencial para simular el rendimiento real en producción. Cada iteración entrena solo con datos pasados y mide sobre datos futuros (sin data leakage).
-
-Por iteración reporta: accuracy, Brier score y retorno medio simulado.
+Entrena y evalúa el ensemble de forma secuencial sin data leakage. Cada iteración entrena solo con datos pasados y mide sobre datos futuros.
 
 | Opción | Descripción | Default |
 |--------|-------------|---------|
-| `--step` | `monthly` (21d), `quarterly` (63d), `weekly` (5d) o número de días | `quarterly` |
+| `--step` | `monthly` (21d), `quarterly` (63d), `weekly` (5d) o nº días | `quarterly` |
 | `--min-train` | Barras mínimas de entrenamiento inicial | 500 |
+
+---
+
+### `build-sentiment` — Construir caché de sentimiento
+
+```bash
+python -m src.main build-sentiment --ticker GOOGL
+```
+
+Descarga y procesa titulares históricos con FinBERT (HuggingFace). Guarda las puntuaciones de sentimiento en SQLite para usarlas como feature en entrenamiento e inferencia.
 
 ---
 
@@ -228,9 +268,7 @@ Por iteración reporta: accuracy, Brier score y retorno medio simulado.
 python -m src.main shap --ticker GOOGL --top 20
 ```
 
-Calcula los valores SHAP exactos (TreeExplainer) sobre el modelo XGBoost del test set. Muestra la tabla de importancia y guarda un beeswarm plot.
-
-Útil para decidir qué features añadir o eliminar antes de reentrenar.
+Calcula valores SHAP exactos (TreeExplainer) sobre el modelo XGBoost. Muestra la tabla de importancia y guarda un beeswarm plot en `data/`.
 
 ---
 
@@ -240,7 +278,7 @@ Calcula los valores SHAP exactos (TreeExplainer) sobre el modelo XGBoost del tes
 python -m src.main performance --ticker GOOGL
 ```
 
-Evalúa las señales del historial cuyo horizonte ya ha vencido, descarga el precio real y actualiza la base de datos con el resultado. Muestra la tasa de acierto global y por tipo de señal.
+Evalúa señales cuyo horizonte ya venció, descarga el precio real y actualiza `outcome_correct` en la base de datos. Muestra la tasa de acierto global y por tipo de señal.
 
 ---
 
@@ -260,7 +298,7 @@ Muestra las últimas N señales almacenadas en la base de datos.
 python -m src.main schedule --ticker GOOGL
 ```
 
-Ejecuta la señal diariamente a la hora configurada en `scheduler.run_time`. Funciona como daemon (bucle infinito, polling cada 30s). Detener con `Ctrl+C`.
+Ejecuta la señal diariamente a la hora configurada en `scheduler.run_time`. Incluye job semanal de reentrenamiento automático (lunes 16:00) si el hit rate reciente cae por debajo del 55%. Funciona como daemon (Ctrl+C para detener).
 
 ---
 
@@ -277,29 +315,31 @@ calculate_all_indicators()
         ├── RSI (14)
         ├── Bollinger Bands (20, 2σ) + MA20
         ├── Elliott Waves: ZigZag + Fibonacci
-        ├── Contexto de mercado: SPX, VIX
+        ├── Contexto de mercado: SPX, VIX, QQQ
         ├── Momentum: MACD, ATR, ADX, DI+/−
         ├── Régimen: MA50, MA200, volatilidad realizada
         ├── Earnings: días al próximo reporte
-        └── Sector: XLC, META, put/call ratio
+        └── Sentimiento: FinBERT score (caché SQLite)
         │
         ▼
-MinMaxScaler → ventanas deslizantes (60 días)
+per-window MinMaxScaler → ventanas deslizantes (40 / 20 días)
         │
         ▼
-X: (n_samples, 60, 37)    y: binario (subida ≥ 1% en 3 días)
+X: (n_samples, window, 34)   y: binario (subida ≥ 1% en 3 días)
         │
-        ├──→ LSTM training
-        └──→ XGBoost training (última fila de cada ventana)
+        ├──→ Transformer-largo training  (window=40)
+        ├──→ Transformer-corto training  (window=20)
+        ├──→ XGBoost training (última fila de cada ventana)
+        └──→ Meta-learner training (test set, stacking)
 ```
 
-El procesado se guarda en `data/processed/{TICKER}_processed.csv` para evitar recalcular en cada ejecución.
+El escalado es **por ventana** (per-window MinMaxScaler), idéntico entre training e inferencia. El procesado se guarda en `data/processed/{TICKER}_processed.csv`.
 
 ---
 
 ## Features del modelo
 
-El modelo utiliza **33 features** organizadas en 8 grupos:
+El modelo utiliza **34 features** organizadas en 9 grupos:
 
 | Grupo | Features |
 |-------|----------|
@@ -308,78 +348,80 @@ El modelo utiliza **33 features** organizadas en 8 grupos:
 | **Elliott Wave — ZigZag** | zz_trend, zz_swing_pct |
 | **Elliott Wave — Fibonacci** | fib_dist_382, fib_dist_500, fib_dist_618, fib_nearest |
 | **Elliott Wave — Posición** | wave_maturity, correction_depth, impulse_strength |
-| **Contexto de mercado** | spx_ret_5d, vix, vix_ret_1d, googl_vs_spx |
+| **Contexto de mercado** | spx_ret_5d, vix, vix_ret_1d, googl_vs_spx, qqq_ret_1d |
 | **Momentum y volatilidad** | macd, macd_signal, atr_pct, adx, di_plus, di_minus |
 | **Régimen de mercado** | price_vs_ma200, ma50_vs_ma200, ma50_slope, year_position, realized_vol |
 | **Earnings** | days_to_earnings |
-| **Sector** | googl_vs_xlc, meta_ret_1d |
+| **Sector** | googl_vs_qqq, meta_ret_1d |
+| **Sentimiento** | finbert_score |
 
-Las features se seleccionaron iterativamente con análisis SHAP: se eliminaron las que tenían `|SHAP| medio < 0.001` o que eran redundantes con otras ya presentes.
+QQQ (desde 1999) reemplaza a XLC (desde 2018) para mayor historia. TNX excluido por ser no estacionario.
 
 ---
 
 ## Modelos
 
-### LSTM
+### Transformer (PyTorch)
 
-Arquitectura Sequential de Keras:
+Dos instancias: largo (window=40) y corto (window=20).
 
 ```
-Input (batch, 60, 33)
-  → LSTM(128, return_sequences=True)
-  → Dropout(0.2)
-  → LSTM(64, return_sequences=False)
-  → Dropout(0.2)
-  → Dense(32, relu)
-  → Dense(1, sigmoid)          ← prob_up ∈ [0, 1]
+Input (batch, window, 34)
+  → Linear projection → d_model=32
+  → Positional Encoding
+  → TransformerEncoder (n_layers=2, n_heads=4, d_ff=64)
+  → Last token → Dense(1, sigmoid)   ← prob_up ∈ [0, 1]
 ```
 
-- Optimizador: Adam
+- Optimizador: Adam (lr=0.0005)
 - Loss: binary_crossentropy
 - Early stopping: patience=20 sobre val_loss
-- Persistencia: `src/models/{TICKER}_lstm_{YYYYMMDD_HHMM}.keras`
+- Gating: excluido del ensemble si val_acc < 50.5%
+- Persistencia: `src/models/{TICKER}_transformer_{ts}.pt` + `_config.json`
+- Dispositivo: MPS (Apple Silicon), CUDA (GPU) o CPU
 
 ### XGBoost
 
-Clasificador binario sobre las features del **último día** de la ventana de 60:
+Clasificador binario sobre las features del **último día** de la ventana:
 
 ```
-Input (batch, 33)   ← build_xgb_features() extrae X[:, -1, :]
+Input (batch, 34)
   → XGBClassifier
-      n_estimators=500, max_depth=4, learning_rate=0.05
-      subsample=0.8, colsample_bytree=0.8
-      early_stopping_rounds=30
+      n_estimators=450, max_depth=3, learning_rate=0.08589
+      subsample=0.7, colsample_bytree=0.6
+      tree_method='hist'
   → prob_up ∈ [0, 1]
 ```
 
-- Persistencia: `src/models/{TICKER}_xgb_{YYYYMMDD_HHMM}.pkl` (joblib)
+- Persistencia: `src/models/{TICKER}_xgb_{ts}.pkl` (joblib)
 
-Los parámetros de ambos modelos se sobreescriben automáticamente con los valores óptimos de Optuna.
+### Meta-learner
 
-### Ensemble
+LogisticRegression de stacking entrenada sobre el test set:
 
-```python
-prob_final = w_lstm × prob_lstm + w_xgb × prob_xgb
-# w_lstm = w_xgb = 0.5  (configurable en ensemble_weights)
+```
+Meta-features: [prob_long, prob_xgb, prob_short, rsi, vix, price_vs_ma200, ma50_vs_ma200, realized_vol]
+  → LogisticRegression (C=1.0)
+  → prob_final ∈ [0, 1]
 ```
 
-Los pesos son ajustables en `config/settings.yaml` sin reentrenar.
+Aprende cuándo confiar en cada modelo según el régimen de mercado. Fallback a pesos fijos [0.30, 0.55, 0.15] si no existe.
+
+- Persistencia: `src/models/{TICKER}_meta_learner_{ts}.pkl`
 
 ---
 
 ## Señales
 
-El sistema genera 5 niveles de señal combinando la probabilidad del ensemble con RSI y Bandas de Bollinger:
-
 | Señal | Condición |
 |-------|-----------|
-| 🟢🟢 COMPRA_FUERTE | prob_up ≥ 0.70 y RSI < 70 |
-| 🟢 COMPRA | prob_up ≥ 0.60 y RSI < 70 |
-| 🟡 ESPERA | prob_up entre 0.40 y 0.60 |
+| 🟢🟢 COMPRA_FUERTE | prob_final ≥ 0.70 y RSI < 70 |
+| 🟢 COMPRA | prob_final ≥ 0.60 y RSI < 70 |
+| 🟡 ESPERA | prob_final entre 0.40–0.60, o std ensemble > 0.12 |
 | 🔴 VENDE | prob_down ≥ 0.60 y RSI > 30 |
 | 🔴🔴 VENDE_FUERTE | prob_down ≥ 0.70 y RSI > 30 |
 
-Fallbacks por Bollinger: si el precio toca la banda inferior → COMPRA; banda superior → VENDE.
+Fallbacks por Bollinger: precio en banda inferior → COMPRA; banda superior → VENDE.
 
 ### Ejemplo de alerta Telegram
 
@@ -390,7 +432,8 @@ Fallbacks por Bollinger: si el precio toca la banda inferior → COMPRA; banda s
 📈 Prob. +1% en 3d:        72%
 📊 RSI:                     58.3
 📉 Confianza: [███████░░░]
-⚖️ Put/Call ratio: 0.91 — mercado de opciones neutral
+😊 Sentimiento:              +0.61 (positivo)
+⚖️  Put/Call ratio: 0.91 — mercado neutral
 📅 Earnings en: 8d
 
 🎯 Señal: 🟢🟢 COMPRA_FUERTE
@@ -403,18 +446,18 @@ Fallbacks por Bollinger: si el precio toca la banda inferior → COMPRA; banda s
 
 ### Backtest histórico
 
-Simula las reglas de señal sobre datos pasados sin usar el modelo LSTM (para medir la efectividad de los indicadores técnicos puros).
+Simula el sistema completo sobre datos pasados siguiendo las señales del ensemble + meta-learner.
 
 Métricas reportadas:
 - **Hit rate**: % de señales accionables correctas
-- **Retorno medio** por operación
-- **Retorno acumulado** vs buy-and-hold
+- **Retorno medio** por operación y **retorno acumulado**
 - **Sharpe ratio** (anualizado, rf=0)
 - **Máximo drawdown**
+- **Benchmark** buy-and-hold del período
 
 ### Walk-forward validation
 
-Valida el LSTM en condiciones realistas (sin data leakage):
+Valida el ensemble en condiciones realistas (sin data leakage):
 
 ```
 |─── train (500 días) ───|── test (63d) ──|
@@ -422,18 +465,19 @@ Valida el LSTM en condiciones realistas (sin data leakage):
                                                  |─── train ──────────────|── test ──|
 ```
 
-Cada iteración reporta accuracy, Brier score y retorno simulado siguiendo las señales LSTM.
+Cada iteración reporta accuracy, Brier score y retorno simulado.
 
 ---
 
 ## Seguimiento de rendimiento
 
-Las señales en producción se evalúan automáticamente pasado el `target_horizon` (3 días por defecto):
+Las señales en producción se evalúan automáticamente pasado el `target_horizon` (3 días):
 
 1. `cmd_signal` guarda cada señal en SQLite con `outcome_correct = NULL`
 2. En la siguiente ejecución, `evaluate_pending_signals()` descarga el precio real
 3. Calcula si la señal fue correcta y actualiza `outcome_correct ∈ {0, 1}`
 4. `cmd_performance` agrega los resultados por tipo de señal
+5. Si hit_rate reciente < 55% en las últimas 30 señales → reentrenamiento automático + notificación Telegram
 
 **Criterio de acierto:**
 - COMPRA / COMPRA_FUERTE: correcto si retorno ≥ +1% en 3 días
@@ -443,8 +487,6 @@ Las señales en producción se evalúan automáticamente pasado el `target_horiz
 ---
 
 ## Notificaciones Telegram
-
-### Crear un bot
 
 1. Habla con [@BotFather](https://t.me/BotFather) en Telegram
 2. Ejecuta `/newbot` y sigue las instrucciones
@@ -460,47 +502,54 @@ Las señales en producción se evalúan automáticamente pasado el `target_horiz
 ```
 InvestorSpecialistAgent/
 ├── config/
-│   └── settings.yaml            # Configuración centralizada
+│   └── settings.yaml                  # Configuración centralizada
 ├── data/
-│   ├── raw/                     # CSV con datos OHLCV descargados
-│   ├── processed/               # CSV con los 33 indicadores calculados
-│   └── signals.db               # Base de datos SQLite de señales
+│   ├── raw/                           # CSV con datos OHLCV descargados
+│   ├── processed/                     # CSV con los 34 indicadores calculados
+│   └── signals.db                     # SQLite: señales, sentimiento y performance
 ├── logs/
-│   └── agent.log                # Log de la aplicación
+│   └── agent.log
 ├── src/
-│   ├── main.py                  # CLI — punto de entrada
+│   ├── main.py                        # CLI — punto de entrada
 │   ├── agent/
-│   │   └── signal_generator.py  # Generación de señal en tiempo real
+│   │   └── signal_generator.py        # Generación de señal en tiempo real
 │   ├── analysis/
-│   │   └── shap_analysis.py     # Importancia de features (SHAP)
+│   │   └── shap_analysis.py           # Importancia de features (SHAP)
 │   ├── backtesting/
-│   │   └── backtest.py          # Simulación histórica
+│   │   ├── backtest.py                # Simulación histórica
+│   │   └── simulate.py                # Paper trading
+│   ├── dashboard/
+│   │   └── app.py                     # Dashboard Streamlit (opcional)
 │   ├── data/
-│   │   └── fetch_data.py        # Descarga de datos (yfinance)
+│   │   └── fetch_data.py              # Descarga de datos (yfinance)
 │   ├── database/
-│   │   ├── signal_store.py      # Persistencia en SQLite
-│   │   └── performance_tracker.py  # Evaluación de señales
+│   │   ├── signal_store.py            # Persistencia en SQLite
+│   │   └── performance_tracker.py     # Evaluación y reentrenamiento automático
 │   ├── features/
-│   │   ├── indicators.py        # Agregador de todos los indicadores
-│   │   ├── earnings.py          # Calendario de earnings
-│   │   ├── elliott_waves.py     # ZigZag + Fibonacci
-│   │   ├── market_context.py    # SPX, VIX
-│   │   ├── momentum.py          # MACD, ATR, ADX
-│   │   ├── regime.py            # MA50, MA200, bull/bear
-│   │   └── sector.py            # XLC, META, put/call ratio
+│   │   ├── indicators.py              # Agregador de todos los indicadores
+│   │   ├── earnings.py                # Calendario de earnings
+│   │   ├── elliott_waves.py           # ZigZag + Fibonacci
+│   │   ├── market_context.py          # SPX, VIX, QQQ
+│   │   ├── momentum.py                # MACD, ATR, ADX
+│   │   ├── regime.py                  # MA50, MA200, bull/bear
+│   │   ├── sector.py                  # QQQ, META, put/call ratio
+│   │   ├── sentiment.py               # Feature de sentimiento (caché SQLite)
+│   │   ├── sentiment_downloader.py    # Descarga de titulares
+│   │   └── sentiment_historical.py    # Procesado histórico con FinBERT
 │   ├── models/
-│   │   ├── lstm_model.py        # Modelo LSTM (Keras)
-│   │   ├── xgboost_model.py     # Modelo XGBoost
-│   │   ├── ensemble.py          # Fusión LSTM + XGBoost
-│   │   ├── walkforward.py       # Validación walk-forward
-│   │   ├── calibration.py       # Platt Scaling (desactivado)
-│   │   └── optuna_tuner.py      # Búsqueda bayesiana de hiperparámetros
+│   │   ├── transformer_model.py       # Transformer PyTorch (largo y corto)
+│   │   ├── xgboost_model.py           # Modelo XGBoost
+│   │   ├── meta_learner.py            # Meta-learner de stacking
+│   │   ├── ensemble.py                # Fusión + gating + incertidumbre
+│   │   ├── walkforward.py             # Validación walk-forward
+│   │   ├── calibration.py             # Platt Scaling (opcional)
+│   │   └── optuna_tuner.py            # Búsqueda bayesiana de hiperparámetros
 │   ├── notifications/
-│   │   └── telegram_notifier.py # Envío de alertas a Telegram
+│   │   └── telegram_notifier.py       # Envío de alertas a Telegram
 │   └── utils/
-│       ├── config.py            # Carga y acceso a settings.yaml
-│       └── logger.py            # Logger con salida a consola y fichero
-├── tests/                       # Suite de tests (pytest)
+│       ├── config.py                  # Carga y acceso a settings.yaml
+│       └── logger.py                  # Logger con salida a consola y fichero
+├── tests/                             # Suite de tests (pytest)
 ├── requirements.txt
 ├── Dockerfile
 └── docker-compose.yml
@@ -511,22 +560,29 @@ InvestorSpecialistAgent/
 ## Dependencias
 
 ```
-tensorflow==2.16.2     # Modelo LSTM (Keras)
-xgboost==2.1.4         # Modelo XGBoost
-optuna==4.2.1          # Optimización bayesiana de hiperparámetros
-shap==0.46.0           # Importancia de features
-scikit-learn==1.8.0    # MinMaxScaler, métricas
+torch==2.11.0           # Transformer PyTorch (MPS/CUDA/CPU)
+xgboost==2.1.4          # Modelo XGBoost
+optuna==4.2.1           # Optimización bayesiana de hiperparámetros
+shap==0.46.0            # Importancia de features
+scikit-learn==1.8.0     # MinMaxScaler, LogisticRegression, métricas
+scipy==1.17.1
 pandas==2.2.3
 numpy==1.26.4
-yfinance==1.2.1        # Datos de mercado (OHLCV, earnings, opciones)
-joblib==1.4.2          # Serialización de modelos
-pyyaml==6.0.2          # Configuración YAML
-python-dotenv==1.0.1   # Variables de entorno (.env)
-requests==2.33.1       # API de Telegram
-schedule==1.2.2        # Scheduler de ejecución diaria
-streamlit==1.45.0      # Dashboard web (opcional)
-matplotlib==3.10.8     # Gráficos SHAP
-pytest==8.3.5          # Tests
+yfinance==1.2.1         # Datos de mercado (OHLCV, earnings, opciones)
+transformers==5.5.4     # FinBERT (sentimiento de noticias)
+tokenizers==0.22.2
+safetensors==0.7.0
+huggingface-hub==1.11.0
+nltk==3.9.4             # Sentimiento histórico
+datasets==4.8.4
+joblib==1.4.2           # Serialización de modelos
+PyYAML==6.0.2
+python-dotenv==1.0.1
+requests==2.33.1        # API de Telegram
+schedule==1.2.2         # Scheduler de ejecución diaria
+streamlit==1.45.0       # Dashboard web (opcional)
+matplotlib==3.10.8      # Gráficos SHAP
+pytest==8.3.5
 ```
 
 ---
