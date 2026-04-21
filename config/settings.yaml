@@ -1,6 +1,6 @@
 data:
   ticker: GOOGL
-  start_date: '2018-01-01'
+  start_date: '2012-01-01'
   period_live: 2y
   raw_path: data/raw/{ticker}_raw.csv
   processed_path: data/processed/{ticker}_processed.csv
@@ -38,7 +38,7 @@ model:
   - year_position
   - realized_vol
   - days_to_earnings
-  - googl_vs_xlc
+  - ticker_vs_qqq
   - meta_ret_1d
   - sentiment_score
   lstm_units:
@@ -46,24 +46,33 @@ model:
   - 128
   dense_units: 16
   dropout: 0.2
-  batch_size: 32
+  batch_size: 64
   epochs: 1000
-  early_stopping_patience: 20
+  early_stopping_patience: 40
   model_path: src/models/{ticker}_lstm.keras
   train_split: 0.8
   target_horizon: 3
   target_min_pct: 0.01
   window_short: 20
   ensemble_weights:
-  - 0.45
-  - 0.45
-  - 0.1
+  - 0.30
+  - 0.55
+  - 0.15
   xgboost:
     n_estimators: 450
     max_depth: 3
     learning_rate: 0.08589
     subsample: 0.7
     colsample_bytree: 0.6
+transformer:
+  d_model: 32
+  n_heads: 4
+  n_layers: 2
+  d_ff: 64
+  dropout: 0.2
+  learning_rate: 0.0005
+  weight_decay: 0.0001
+  n_ensemble_seeds: 1
 indicators:
   rsi_period: 14
   bollinger_period: 20
@@ -74,6 +83,7 @@ signals:
   strong_threshold: 0.7
   rsi_overbought: 70
   rsi_oversold: 30
+  uncertainty_threshold: 0.12
 backtesting:
   start_date: '2022-01-01'
   end_date: null

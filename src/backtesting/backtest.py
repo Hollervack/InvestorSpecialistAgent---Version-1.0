@@ -39,25 +39,24 @@ SELL_SIGNALS = {"VENDE", "VENDE_FUERTE"}
 
 
 def _load_ensemble_models(ticker: str):
-    """Carga LSTM-largo, XGBoost y (opcional) LSTM-corto. Devuelve (lstm_long, xgb, lstm_short)."""
-    from tensorflow.keras.models import load_model
-    from src.models.lstm_model import get_latest_model_path, get_latest_short_model_path
+    """Carga ensemble Transformer-largo, XGBoost y (opcional) ensemble Transformer-corto."""
+    from src.models.transformer_model import (
+        get_latest_transformer_ensemble,
+        get_latest_short_transformer_ensemble,
+    )
     from src.models.xgboost_model import load_xgboost
 
-    lstm_long  = load_model(get_latest_model_path(ticker))
-    xgb_model  = load_xgboost(ticker)
+    model_long  = get_latest_transformer_ensemble(ticker)
+    xgb_model   = load_xgboost(ticker)
+    model_short = get_latest_short_transformer_ensemble(ticker)
 
-    lstm_short = None
-    short_path = get_latest_short_model_path(ticker)
-    if short_path:
-        try:
-            lstm_short = load_model(short_path)
-        except Exception as e:
-            logger.warning("No se pudo cargar LSTM corto: %s", e)
-
-    n = 3 if lstm_short is not None else 2
-    logger.info("Modelos cargados para backtest ensemble (%d modelos)", n)
-    return lstm_long, xgb_model, lstm_short
+    n_long  = len(model_long.wrappers)
+    n_short = len(model_short.wrappers) if model_short else 0
+    logger.info(
+        "Modelos cargados para backtest | long_seeds=%d | xgb=1 | short_seeds=%d",
+        n_long, n_short,
+    )
+    return model_long, xgb_model, model_short
 
 
 def _build_windows(df: pd.DataFrame, window: int, features: list[str], n_bars: int) -> np.ndarray:
@@ -81,12 +80,24 @@ def _ensemble_signal(
     bb_upper: float,
     bb_lower: float,
     current_price: float,
+    uncertainty: float = None,
 ) -> tuple[str, str]:
-    """Lógica de señal de 5 niveles idéntica a signal_generator.py."""
-    strong_threshold = get("signals", "strong_threshold")
-    lstm_threshold   = get("signals", "lstm_threshold")
-    rsi_overbought   = get("signals", "rsi_overbought")
-    rsi_oversold     = get("signals", "rsi_oversold")
+    """
+    Lógica de señal de 5 niveles idéntica a signal_generator.py.
+
+    Si `uncertainty` (std entre semillas del ensemble) supera el umbral configurado,
+    emite ESPERA independientemente de la probabilidad — el ensemble discrepa demasiado
+    como para confiar en la señal.
+    """
+    strong_threshold    = get("signals", "strong_threshold")
+    lstm_threshold      = get("signals", "lstm_threshold")
+    rsi_overbought      = get("signals", "rsi_overbought")
+    rsi_oversold        = get("signals", "rsi_oversold")
+    unc_threshold       = get("signals", "uncertainty_threshold") or 0.12
+
+    # Puerta de incertidumbre epistémica
+    if uncertainty is not None and uncertainty > unc_threshold:
+        return "ESPERA", f"Ensemble discrepa (σ={uncertainty:.2f} > {unc_threshold})"
 
     prob_down = 1.0 - prob_up
 
@@ -200,6 +211,7 @@ def run_backtest(
 
     # ── Preparar ventanas para predicción batch ────────────────────────────────
     n_bars = len(df) - window - target_horizon
+    uncertainty_arr = None
     if use_ensemble:
         logger.info("Preparando %d ventanas para predicción batch...", n_bars)
         X_all = _build_windows(df, window, features, n_bars)
@@ -207,6 +219,16 @@ def run_backtest(
         from src.models.ensemble import ensemble_predict_batch
         probs_up = ensemble_predict_batch(lstm_long, xgb_model, X_all, lstm_short=lstm_short)
         logger.info("Predicciones ensemble generadas (%d barras)", len(probs_up))
+
+        # Incertidumbre epistémica del Transformer largo (std entre semillas)
+        if hasattr(lstm_long, "predict_with_uncertainty"):
+            _, uncertainty_arr = lstm_long.predict_with_uncertainty(X_all)
+            logger.info(
+                "Incertidumbre Transformer | media=%.3f | max=%.3f | pct>0.12=%.1f%%",
+                float(uncertainty_arr.mean()),
+                float(uncertainty_arr.max()),
+                float((uncertainty_arr > 0.12).mean() * 100),
+            )
 
     # ── Loop de backtest ───────────────────────────────────────────────────────
     trades: list[dict] = []
@@ -231,7 +253,8 @@ def run_backtest(
 
         if use_ensemble:
             prob_up = float(probs_up[bar_idx])
-            signal, reason = _ensemble_signal(prob_up, rsi, bb_upper, bb_lower, current_price)
+            unc     = float(uncertainty_arr[bar_idx]) if uncertainty_arr is not None else None
+            signal, reason = _ensemble_signal(prob_up, rsi, bb_upper, bb_lower, current_price, uncertainty=unc)
         else:
             prob_up = None
             signal, reason = _apply_signal_rules(current_price, rsi, bb_upper, bb_lower)

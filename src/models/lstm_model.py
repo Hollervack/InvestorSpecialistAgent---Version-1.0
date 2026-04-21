@@ -98,17 +98,19 @@ def prepare_data(filepath: str = None, window: int = None):
         raise ValueError(f"Columnas faltantes en el CSV: {missing}")
 
     data = df[features].values
-    scaler = MinMaxScaler()
-    data_scaled = scaler.fit_transform(data)
-
     close_col = features.index("Close")
 
     X, y = [], []
-    # Dejamos target_horizon barras al final sin etiqueta (futuro desconocido)
-    for i in range(window, len(data_scaled) - target_horizon):
-        X.append(data_scaled[i - window:i])
+    # Per-window scaling: consistente con prepare_latest_window() e _build_windows() en backtest.
+    for i in range(window, len(data) - target_horizon):
+        chunk = data[i - window:i]
+        local_scaler = MinMaxScaler()
+        X.append(local_scaler.fit_transform(chunk))
         future_ret = (data[i + target_horizon, close_col] - data[i, close_col]) / data[i, close_col]
         y.append(1.0 if future_ret >= target_min_pct else 0.0)
+
+    # Keep a global scaler for backward compatibility (not used in windowing)
+    scaler = MinMaxScaler().fit(data)
 
     X = np.array(X)
     y = np.array(y)
@@ -166,12 +168,15 @@ def prepare_data_multi(tickers: list[str], window: int = None):
             continue
 
         data = df[features].values
-        scaler = MinMaxScaler()
-        scaled = scaler.fit_transform(data)
 
+        # Per-window scaling: cada ventana de 40 filas se escala independientemente,
+        # igual que en prepare_latest_window() e _build_windows() en backtest.
+        # Esto garantiza que training y inference usen la misma distribución de features.
         X, y = [], []
-        for i in range(window, len(scaled) - horizon):
-            X.append(scaled[i - window:i])
+        for i in range(window, len(data) - horizon):
+            chunk = data[i - window:i]
+            local_scaler = MinMaxScaler()
+            X.append(local_scaler.fit_transform(chunk))
             ret = (data[i + horizon, close_col] - data[i, close_col]) / data[i, close_col]
             y.append(1.0 if ret >= min_pct else 0.0)
 

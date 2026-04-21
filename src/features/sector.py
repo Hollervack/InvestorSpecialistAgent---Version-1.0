@@ -1,18 +1,18 @@
 """
 Features de fuerza relativa sectorial y de competidores.
 
-Si GOOGL cae mientras el sector de comunicaciones (XLC) sube, indica
-debilidad específica de la empresa, no del mercado. Esto es una señal
-bajista adicional que el modelo de mercado general (SPX) no captura.
+Usamos QQQ (NASDAQ-100, desde 1999) en lugar de XLC (desde 2018) para
+no perder años de datos de entrenamiento. El alpha del ticker vs QQQ
+captura si la acción supera o pierde vs el mercado tecnológico amplio.
 
 Features añadidas:
-  xlc_ret_1d   — retorno diario de XLC (Communication Services ETF)
-  googl_vs_xlc — GOOGL 1d return − XLC 1d return (alpha vs sector)
-  meta_ret_1d  — retorno diario de META (competidor directo)
+  qqq_ret_1d    — retorno diario de QQQ (NASDAQ-100 ETF)
+  ticker_vs_qqq — ticker 1d return − QQQ 1d return (alpha vs NASDAQ)
+  meta_ret_1d   — retorno diario de META (competidor directo)
 
 Lógica de señal implícita:
-  googl_vs_xlc < 0  → GOOGL pierde fuerza relativa vs su sector
-  meta_ret_1d > 0 y googl_ret < 0 → debilidad idiosincrática de GOOGL
+  ticker_vs_qqq < 0  → acción pierde fuerza relativa vs NASDAQ
+  meta_ret_1d > 0 y ticker_ret < 0 → debilidad idiosincrática
 """
 from __future__ import annotations
 
@@ -23,10 +23,10 @@ from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-SECTOR_ETF   = "XLC"   # iShares U.S. Communication Services ETF
+SECTOR_ETF   = "QQQ"   # NASDAQ-100 ETF — datos desde 1999 (sustituye a XLC 2018)
 COMPETITOR   = "META"  # Competidor directo en digital ads + RRSS
 
-SECTOR_COLUMNS = ["xlc_ret_1d", "googl_vs_xlc", "meta_ret_1d"]
+SECTOR_COLUMNS = ["qqq_ret_1d", "ticker_vs_qqq", "meta_ret_1d"]
 
 
 def _strip_tz(series: pd.Series) -> pd.Series:
@@ -37,10 +37,10 @@ def _strip_tz(series: pd.Series) -> pd.Series:
 
 def add_sector_features(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Descarga XLC y META y añade features de fuerza relativa sectorial.
+    Descarga QQQ y META y añade features de fuerza relativa vs NASDAQ.
 
     Args:
-        df: DataFrame con DatetimeIndex y columna 'Close' (precio de GOOGL).
+        df: DataFrame con DatetimeIndex y columna 'Close' (precio del ticker).
 
     Returns:
         DataFrame con columnas de SECTOR_COLUMNS añadidas.
@@ -67,19 +67,19 @@ def add_sector_features(df: pd.DataFrame) -> pd.DataFrame:
             df.index.min().date(), df.index.max().date(),
         )
 
-        xlc_raw  = yf.Ticker(SECTOR_ETF).history(start=start, end=end)["Close"]
+        qqq_raw  = yf.Ticker(SECTOR_ETF).history(start=start, end=end)["Close"]
         meta_raw = yf.Ticker(COMPETITOR).history(start=start, end=end)["Close"]
 
-        xlc  = _strip_tz(xlc_raw).reindex(df.index).ffill()
+        qqq  = _strip_tz(qqq_raw).reindex(df.index).ffill()
         meta = _strip_tz(meta_raw).reindex(df.index).ffill()
 
-        # XLC daily return y alpha vs sector
-        xlc_ret            = xlc.pct_change(1)
-        df["xlc_ret_1d"]   = xlc_ret
-        df["googl_vs_xlc"] = df["Close"].pct_change(1) - xlc_ret
+        # QQQ daily return y alpha del ticker vs NASDAQ
+        qqq_ret               = qqq.pct_change(1)
+        df["qqq_ret_1d"]      = qqq_ret
+        df["ticker_vs_qqq"]   = df["Close"].pct_change(1) - qqq_ret
 
         # META daily return
-        df["meta_ret_1d"]  = meta.pct_change(1)
+        df["meta_ret_1d"]     = meta.pct_change(1)
 
         nan_count = df[SECTOR_COLUMNS].isna().any(axis=1).sum()
         logger.debug(

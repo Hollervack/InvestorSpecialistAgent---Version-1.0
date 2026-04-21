@@ -16,6 +16,13 @@ Ejemplos:
   python -m src.main history --ticker GOOGL --limit 10
   python -m src.main schedule --ticker GOOGL
 """
+import os
+# PyTorch MPS y XGBoost comparten OpenMP en macOS Apple Silicon.
+# Estos flags previenen el crash "pthread_mutex_init failed / OMP Error #179".
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+
 import argparse
 import sys
 
@@ -80,7 +87,7 @@ def _download_and_process(ticker: str) -> str:
 
 
 def cmd_train(args: argparse.Namespace) -> None:
-    """Descarga datos, calcula indicadores y entrena el modelo LSTM."""
+    """Descarga datos, calcula indicadores y entrena el ensemble Transformer + XGBoost."""
     import os
     ticker = _resolve_ticker(args.ticker)
     _resolve_paths(ticker)
@@ -100,7 +107,8 @@ def cmd_train(args: argparse.Namespace) -> None:
 
     from src.data.fetch_data import download_googl_data
     from src.features.indicators import calculate_all_indicators
-    from src.models.lstm_model import prepare_data, prepare_data_multi, build_model, train_model
+    from src.models.lstm_model import prepare_data, prepare_data_multi
+    from src.models.transformer_model import build_transformer, train_transformer, train_transformer_ensemble
     from src.utils.config import get
 
     raw_path       = get("data", "raw_path")
@@ -124,48 +132,91 @@ def cmd_train(args: argparse.Namespace) -> None:
             except Exception as e:
                 logger.warning("No se pudo procesar %s: %s — omitido", t, e)
 
-    # 2. Preparar ventanas LSTM (multi-ticker o single)
+    # 2. Preparar ventanas (multi-ticker o single)
     if multi_mode:
         print(f"\nEntrenando con datos combinados de: {all_tickers}")
         X_train, X_test, y_train, y_test = prepare_data_multi(all_tickers)
     else:
         X_train, X_test, y_train, y_test, _, _ = prepare_data(processed_path)
 
-    # 3. Entrenar LSTM largo (ventana 60d)
-    model = build_model((X_train.shape[1], X_train.shape[2]))
-    history, saved_path = train_model(
-        model, X_train, y_train, X_test, y_test, ticker=ticker, variant="long"
+    # 3. Entrenar ensemble Transformer largo (N semillas, ventana principal)
+    n_seeds = get("transformer", "n_ensemble_seeds") or 3
+    print(f"\nEntrenando ensemble Transformer largo (window={X_train.shape[1]}d, seeds={n_seeds})...")
+    wrapper_long, long_paths = train_transformer_ensemble(
+        X_train.shape[1], X_train.shape[2],
+        X_train, y_train, X_test, y_test,
+        ticker=ticker, variant="long", n_seeds=n_seeds,
     )
-    print(f"\nLSTM largo  guardado en: {saved_path}")
+    print(f"\nEnsemble largo guardado: {len([p for p in long_paths if p])} archivos")
 
-    # 4. Entrenar LSTM corto (ventana 20d) — señales de momentum a corto plazo
+    # 4. Entrenar ensemble Transformer corto (ventana 20d) — señales de momentum
     window_short = get("model", "window_short") or 20
-    print(f"\nEntrenando LSTM corto (window={window_short}d)...")
+    print(f"\nEntrenando ensemble Transformer corto (window={window_short}d, seeds={n_seeds})...")
     if multi_mode:
         Xs_tr, Xs_te, ys_tr, ys_te = prepare_data_multi(all_tickers, window=window_short)
     else:
         Xs_tr, Xs_te, ys_tr, ys_te, _, _ = prepare_data(processed_path, window=window_short)
-    short_model = build_model((Xs_tr.shape[1], Xs_tr.shape[2]))
-    _, short_path = train_model(
-        short_model, Xs_tr, ys_tr, Xs_te, ys_te, ticker=ticker, variant="short"
+    wrapper_short, short_paths = train_transformer_ensemble(
+        Xs_tr.shape[1], Xs_tr.shape[2],
+        Xs_tr, ys_tr, Xs_te, ys_te,
+        ticker=ticker, variant="short", n_seeds=n_seeds,
     )
-    print(f"LSTM corto  guardado en: {short_path}")
+    print(f"Ensemble corto guardado: {len([p for p in short_paths if p])} archivos")
 
-    # 5. Entrenar XGBoost (ensemble)
+    # 5. Liberar recursos MPS antes de XGBoost (evita crash OMP/pthread en macOS)
+    try:
+        import torch, gc
+        if torch.backends.mps.is_available():
+            torch.mps.synchronize()
+            torch.mps.empty_cache()
+        gc.collect()
+    except Exception:
+        pass
+
+    # 6. Entrenar XGBoost (ensemble)
     from src.models.xgboost_model import train_xgboost
     xgb_model, xgb_path = train_xgboost(X_train, y_train, X_test, y_test, ticker=ticker)
-    print(f"XGBoost     guardado en: {xgb_path}")
+    print(f"XGBoost            guardado en: {xgb_path}")
 
-    # 6. Calibración de probabilidades (Platt Scaling sobre el conjunto de test)
+    # 7. Calibración de probabilidades (Platt Scaling sobre el conjunto de test)
     from src.models.calibration import fit_calibrator
     from src.models.ensemble import ensemble_predict_batch
 
     logger.info("Calibrando probabilidades del ensemble...")
-    raw_probs = ensemble_predict_batch(model, xgb_model, X_test, lstm_short=short_model)
+    raw_probs = ensemble_predict_batch(wrapper_long, xgb_model, X_test, lstm_short=wrapper_short)
     _, cal_path, brier_raw, brier_cal = fit_calibrator(raw_probs, y_test, ticker=ticker)
     mejora = (brier_raw - brier_cal) / brier_raw * 100
-    print(f"Calibrador  guardado en: {cal_path}")
+    print(f"Calibrador         guardado en: {cal_path}")
     print(f"Brier score: {brier_raw:.4f} → {brier_cal:.4f}  ({mejora:+.1f}%)\n")
+
+    # 8. Meta-learner de stacking (LogisticRegression sobre predicciones base + régimen)
+    from src.models.meta_learner import train_meta_learner
+
+    logger.info("Entrenando meta-learner de stacking...")
+    print("\nEntrenando meta-learner (LogisticRegression stacking)...")
+
+    # Predicciones individuales de cada modelo base sobre el test set
+    _probs_long_te = wrapper_long.predict(X_test, verbose=0).flatten() if wrapper_long else None
+    _X_xgb_te      = X_test[:, -1, :]
+    _probs_xgb_te  = xgb_model.predict_proba(_X_xgb_te)[:, 1]
+
+    _probs_short_te = None
+    if wrapper_short is not None:
+        _sw = wrapper_short.input_shape[1]
+        _probs_short_te = wrapper_short.predict(X_test[:, -_sw:, :], verbose=0).flatten()
+
+    if _probs_long_te is None:
+        _probs_long_te = _probs_xgb_te  # fallback si Transformer excluido
+
+    _, _, meta_path = train_meta_learner(
+        probs_long=_probs_long_te,
+        probs_xgb=_probs_xgb_te,
+        X_lstm=X_test,
+        y=y_test,
+        ticker=ticker,
+        probs_short=_probs_short_te,
+    )
+    print(f"Meta-learner       guardado en: {meta_path}\n")
 
 
 def cmd_signal(args: argparse.Namespace) -> None:
@@ -688,12 +739,34 @@ def cmd_schedule(args: argparse.Namespace) -> None:
             _urgent["last_ts"]     = now
             logger.info("Alerta urgente enviada: %s prob_up=%.1f%%", signal, prob_up * 100)
 
+    def _retrain_check():
+        """Comprueba hit rate semanal y reenttrena si es necesario."""
+        logger.info("Scheduler: comprobando hit rate para posible reentrenamiento (%s)", ticker)
+        try:
+            from src.database.performance_tracker import check_and_retrain
+            result = check_and_retrain(
+                ticker=ticker,
+                recent_n=30,
+                extra_tickers=getattr(args, "extra_tickers", None) or [],
+            )
+            if result["triggered"]:
+                logger.warning(
+                    "Reentrenamiento disparado: hit_rate=%.1f%% | %s",
+                    result["hit_rate"] * 100, result["message"],
+                )
+        except Exception as e:
+            logger.error("Error en check_and_retrain: %s", e)
+
     for hora in run_times:
         schedule.every().day.at(hora).do(_job)
         logger.info("Programado: %s a las %s", ticker, hora)
 
     schedule.every(check_min).minutes.do(_urgent_check)
     logger.info("Check urgente programado cada %d min durante horario de mercado", check_min)
+
+    # Check de reentrenamiento automático: cada lunes a las 16:00 (después del cierre)
+    schedule.every().monday.at("16:00").do(_retrain_check)
+    logger.info("Check de reentrenamiento automático: cada lunes a las 16:00")
 
     while True:
         schedule.run_pending()

@@ -17,6 +17,11 @@ from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+# Umbral de hit rate por debajo del cual se dispara el reentrenamiento
+_RETRAIN_HIT_RATE_THRESHOLD = 0.55
+# Mínimo de señales evaluadas para que el umbral sea estadísticamente fiable
+_RETRAIN_MIN_SIGNALS = 15
+
 
 def evaluate_pending_signals(ticker: str) -> list[dict]:
     """
@@ -130,3 +135,119 @@ def get_performance_report(ticker: str) -> dict:
         "overall":   overall,
         "by_signal": by_signal,
     }
+
+
+def check_and_retrain(
+    ticker: str,
+    recent_n: int = 30,
+    extra_tickers: list[str] | None = None,
+    dry_run: bool = False,
+) -> dict:
+    """
+    Comprueba el hit rate reciente y, si cae por debajo del umbral, reenttrena.
+
+    El reentrenamiento solo se dispara si hay ≥ _RETRAIN_MIN_SIGNALS señales
+    evaluadas en las últimas `recent_n` señales, y el hit rate < 55%.
+
+    Args:
+        ticker:        Símbolo del activo.
+        recent_n:      Número de señales recientes a evaluar.
+        extra_tickers: Tickers extra para entrenamiento multi-activo.
+        dry_run:       Si True, solo loguea sin reentrenar ni notificar.
+
+    Returns:
+        Dict con {triggered, hit_rate, total, message}.
+    """
+    import sqlite3
+    from src.database.signal_store import _connect, init_db
+
+    init_db()
+    ticker_upper = ticker.upper()
+
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT outcome_correct
+            FROM signals
+            WHERE ticker = ? AND outcome_correct IS NOT NULL
+            ORDER BY timestamp DESC
+            LIMIT ?
+            """,
+            (ticker_upper, recent_n),
+        ).fetchall()
+
+    total   = len(rows)
+    correct = sum(1 for r in rows if r[0] == 1)
+    hit_rate = correct / total if total > 0 else 0.0
+
+    logger.info(
+        "check_and_retrain | ticker=%s | últimas %d señales | hit_rate=%.1f%%",
+        ticker_upper, total, hit_rate * 100,
+    )
+
+    if total < _RETRAIN_MIN_SIGNALS:
+        msg = (
+            f"Solo {total} señales evaluadas (mínimo {_RETRAIN_MIN_SIGNALS}) "
+            "— no hay suficiente evidencia para reentrenar."
+        )
+        logger.info(msg)
+        return {"triggered": False, "hit_rate": hit_rate, "total": total, "message": msg}
+
+    if hit_rate >= _RETRAIN_HIT_RATE_THRESHOLD:
+        msg = f"Hit rate {hit_rate:.1%} ≥ {_RETRAIN_HIT_RATE_THRESHOLD:.0%} — modelo OK, no reentrenar."
+        logger.info(msg)
+        return {"triggered": False, "hit_rate": hit_rate, "total": total, "message": msg}
+
+    # ── Hit rate bajo: reentrenar ─────────────────────────────────────────────
+    msg = (
+        f"⚠️ Hit rate reciente {hit_rate:.1%} < {_RETRAIN_HIT_RATE_THRESHOLD:.0%} "
+        f"(últimas {total} señales) → reentrenando modelos de {ticker_upper}..."
+    )
+    logger.warning(msg)
+
+    if dry_run:
+        logger.info("dry_run=True — reentrenamiento omitido")
+        return {"triggered": True, "hit_rate": hit_rate, "total": total, "message": msg}
+
+    # Notificar via Telegram antes de iniciar (puede tardar varios minutos)
+    try:
+        from src.notifications.telegram_notifier import send_telegram_message
+        send_telegram_message(
+            f"🔄 <b>Reentrenamiento automático</b> — {ticker_upper}\n"
+            f"Hit rate reciente: <b>{hit_rate:.1%}</b> (últimas {total} señales)\n"
+            f"Umbral: {_RETRAIN_HIT_RATE_THRESHOLD:.0%} — iniciando reentrenamiento..."
+        )
+    except Exception as exc:
+        logger.warning("No se pudo notificar vía Telegram antes de reentrenar: %s", exc)
+
+    # Reentrenar
+    try:
+        import argparse
+        from src.main import cmd_train
+        train_args = argparse.Namespace(
+            ticker=ticker_upper,
+            extra_tickers=extra_tickers or [],
+        )
+        cmd_train(train_args)
+        success_msg = f"✅ Reentrenamiento completado para {ticker_upper} | hit_rate previo: {hit_rate:.1%}"
+        logger.info(success_msg)
+        try:
+            from src.notifications.telegram_notifier import send_telegram_message
+            send_telegram_message(
+                f"✅ <b>Reentrenamiento completado</b> — {ticker_upper}\n"
+                f"Hit rate que lo disparó: <b>{hit_rate:.1%}</b>\n"
+                "Modelos actualizados. La próxima señal usará los nuevos modelos."
+            )
+        except Exception as exc:
+            logger.warning("No se pudo notificar completado vía Telegram: %s", exc)
+    except Exception as exc:
+        error_msg = f"❌ Error durante reentrenamiento de {ticker_upper}: {exc}"
+        logger.error(error_msg)
+        try:
+            from src.notifications.telegram_notifier import send_telegram_message
+            send_telegram_message(f"❌ <b>Error en reentrenamiento</b> — {ticker_upper}\n{exc}")
+        except Exception:
+            pass
+        return {"triggered": True, "hit_rate": hit_rate, "total": total, "message": error_msg}
+
+    return {"triggered": True, "hit_rate": hit_rate, "total": total, "message": success_msg}
