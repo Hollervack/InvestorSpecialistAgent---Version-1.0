@@ -216,8 +216,26 @@ def run_backtest(
         logger.info("Preparando %d ventanas para predicción batch...", n_bars)
         X_all = _build_windows(df, window, features, n_bars)
 
+        # ── Fase F: cargar agente RL antes del ensemble (meta-learner necesita prob_rl)
+        _rl_probs = None
+        try:
+            from src.rl.rl_predictor import load_rl_agent, predict_rl_batch
+            _rl_agent = load_rl_agent(ticker)
+            if _rl_agent is not None:
+                _rl_probs = predict_rl_batch(_rl_agent, X_all)
+                logger.info(
+                    "Agente RL (PPO) listo | pos_media=%.3f | pos_std=%.3f",
+                    float(_rl_probs.mean()), float(_rl_probs.std()),
+                )
+        except Exception as rl_exc:
+            logger.debug("Agente RL no disponible en backtest (omitido): %s", rl_exc)
+
         from src.models.ensemble import ensemble_predict_batch
-        probs_up = ensemble_predict_batch(lstm_long, xgb_model, X_all, lstm_short=lstm_short)
+        probs_up = ensemble_predict_batch(
+            lstm_long, xgb_model, X_all,
+            lstm_short=lstm_short,
+            probs_rl=_rl_probs,
+        )
         logger.info("Predicciones ensemble generadas (%d barras)", len(probs_up))
 
         # Incertidumbre epistémica del Transformer largo (std entre semillas)
