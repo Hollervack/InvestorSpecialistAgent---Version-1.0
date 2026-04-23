@@ -640,6 +640,132 @@ def cmd_build_sentiment(args: argparse.Namespace) -> None:
     print("Ahora puedes reentrenar: python -m src.main train\n")
 
 
+def cmd_paper_trade(args: argparse.Namespace) -> None:
+    """
+    Genera la señal del día y la ejecuta automáticamente en Alpaca paper trading.
+
+    Flujo:
+      1. Genera señal con el ensemble completo (igual que 'signal')
+      2. Conecta a Alpaca paper y muestra estado de cuenta + posición
+      3. Traduce la señal en una orden de mercado (BUY notional / SELL / SKIP)
+      4. Envía notificación Telegram con el resultado de la ejecución
+
+    Credenciales — en orden de preferencia:
+      - .env en la raíz del proyecto (ALPACA_API_KEY, ALPACA_SECRET_KEY)
+      - Variables de entorno del shell
+      - alpaca.api_key / alpaca.secret_key en config/settings.yaml (no recomendado)
+
+    Ejemplos:
+      python -m src.main paper-trade --ticker GOOGL
+      python -m src.main paper-trade --ticker GOOGL --dry-run
+    """
+    ticker  = _resolve_ticker(args.ticker)
+    dry_run = args.dry_run
+    _resolve_paths(ticker)
+
+    from src.utils import config as cfg_module
+    cfg_module.load_config()["data"]["ticker"] = ticker
+
+    mode_label = "DRY-RUN" if dry_run else "ALPACA PAPER"
+    logger.info("=== MODO PAPER-TRADE [%s] | ticker=%s ===", mode_label, ticker)
+
+    w = 57
+    print(f"\n{'=' * w}")
+    print(f"  PAPER-TRADE  {ticker}  [{mode_label}]")
+    print(f"{'=' * w}")
+
+    # 1. Generar señal (también envía Telegram con la señal del día)
+    print("  Generando señal del ensemble...")
+    from src.agent.signal_generator import generate_signal
+    from src.database.signal_store  import save_signal
+
+    signal, prob_up, current_price = generate_signal()
+    save_signal(
+        ticker=ticker,
+        current_price=current_price,
+        signal=signal,
+        reason="paper-trade automático",
+        predicted_price=prob_up,
+        source="paper_trade",
+    )
+
+    signal_icons = {
+        "COMPRA_FUERTE": "🟢🟢", "COMPRA": "🟢",
+        "ESPERA": "🟡",
+        "VENDE": "🔴", "VENDE_FUERTE": "🔴🔴",
+    }
+    print(f"  Señal:  {signal_icons.get(signal, '')} {signal}")
+    print(f"  Prob↑:  {prob_up:.1%}")
+    print(f"  Precio: ${current_price:.2f}")
+    print(f"{'-' * w}")
+
+    # 2. Conectar a Alpaca
+    try:
+        from src.execution.alpaca_executor import AlpacaExecutor, CredentialsError
+    except ImportError:
+        print("\n  ERROR: alpaca-py no está instalado. Ejecuta:\n    pip install alpaca-py\n")
+        return
+
+    try:
+        executor = AlpacaExecutor(paper=True)
+    except CredentialsError as exc:
+        print(f"\n  ERROR de credenciales:\n{exc}\n")
+        return
+    except Exception as exc:
+        print(f"\n  ERROR al conectar con Alpaca: {exc}\n")
+        return
+
+    # 3. Estado de cuenta y posición actual
+    try:
+        acc = executor.get_account()
+        print(f"  Cuenta:   equity=${acc['equity']:>10,.2f}  "
+              f"cash=${acc['cash']:>10,.2f}  ({acc['status']})")
+        pos = executor.get_position(ticker)
+        if pos:
+            print(f"  Posición: {pos['qty']} acc. @ avg ${pos['avg_entry']:.2f}  "
+                  f"PnL {pos['unrealized_pl']:+.2f} ({pos['unrealized_plpc']*100:+.1f}%)")
+        else:
+            print(f"  Posición: sin posición abierta en {ticker}")
+        print(f"{'-' * w}")
+    except Exception as exc:
+        print(f"  AVISO: no se pudo obtener estado de cuenta: {exc}")
+
+    # 4. Colocar orden
+    try:
+        result = executor.place_order(
+            ticker=ticker,
+            signal=signal,
+            prob_up=prob_up,
+            current_price=current_price,
+            dry_run=dry_run,
+        )
+    except Exception as exc:
+        print(f"\n  ERROR al colocar orden: {exc}\n")
+        return
+
+    # 5. Mostrar resultado
+    side_display = {"BUY": "🟢 BUY", "SELL": "🔴 SELL", "SKIP": "🟡 SKIP"}
+    print(f"\n  Acción:   {side_display.get(result.side, result.side)}")
+    print(f"  Detalle:  {result.message}")
+    if result.order_id and result.order_id not in ("", "dry-run", "closed", "skipped"):
+        print(f"  Order ID: {result.order_id}  [{result.status}]")
+    print(f"{'=' * w}\n")
+
+    # 6. Notificación Telegram del resultado de ejecución (solo si se operó de verdad)
+    if result.side in ("BUY", "SELL") and not dry_run:
+        from src.notifications.telegram_notifier import send_telegram_message
+        icon = "🟢" if result.side == "BUY" else "🔴"
+        notional_str = f"${result.notional:,.2f}" if result.notional else "—"
+        msg = (
+            f"{icon} <b>ORDEN EJECUTADA — {ticker} [PAPER]</b>\n\n"
+            f"💰 Precio: <b>${current_price:.2f}</b>\n"
+            f"🎯 Señal: <b>{signal}</b>  ({prob_up:.0%})\n"
+            f"📋 {result.side}  {notional_str}\n"
+            f"🆔 {result.order_id}"
+        )
+        send_telegram_message(msg)
+
+
 def _sentiment_cfg_main(key: str, default):
     try:
         return get("sentiment", key)
@@ -929,6 +1055,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_bs.add_argument("--overwrite", action="store_true",
                       help="Sobreescribir entradas existentes en el caché")
 
+    # paper-trade
+    p_pt = sub.add_parser(
+        "paper-trade",
+        help="Genera señal y la ejecuta en Alpaca paper trading (requiere ALPACA_API_KEY en .env)",
+    )
+    p_pt.add_argument("--ticker",   default=None, help="Símbolo del activo (ej. GOOGL)")
+    p_pt.add_argument("--dry-run",  action="store_true", dest="dry_run",
+                      help="Simula la orden sin enviarla a Alpaca")
+
     # train-rl
     p_rl = sub.add_parser(
         "train-rl",
@@ -966,6 +1101,7 @@ def main() -> None:
         "train":                   cmd_train,
         "train-rl":                cmd_train_rl,
         "signal":                  cmd_signal,
+        "paper-trade":             cmd_paper_trade,
         "backtest":                cmd_backtest,
         "history":                 cmd_history,
         "schedule":                cmd_schedule,

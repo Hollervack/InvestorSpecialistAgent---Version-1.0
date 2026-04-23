@@ -109,6 +109,13 @@ logging:
   file: logs/agent.log
   format: '%(asctime)s [%(levelname)s] %(name)s: %(message)s'
   date_format: '%Y-%m-%d %H:%M:%S'
+alpaca:
+  api_key: ""        # override con ALPACA_API_KEY en .env o variables de entorno
+  secret_key: ""     # override con ALPACA_SECRET_KEY en .env o variables de entorno
+  paper: true
+  base_url: "https://paper-api.alpaca.markets"
+  position_size_pct: 0.20   # fracción del equity por operación base (20%)
+  max_position_pct: 0.50    # máximo 50% del equity en una sola posición
 rl:
   enabled: true
   # Arquitectura Actor-Critic LSTM
