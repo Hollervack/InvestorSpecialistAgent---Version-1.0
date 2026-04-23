@@ -109,3 +109,34 @@ logging:
   file: logs/agent.log
   format: '%(asctime)s [%(levelname)s] %(name)s: %(message)s'
   date_format: '%Y-%m-%d %H:%M:%S'
+rl:
+  enabled: true
+  # Arquitectura Actor-Critic LSTM
+  hidden_size: 128
+  lstm_layers: 2
+  # Hiperparámetros PPO
+  clip_eps: 0.2
+  value_coef: 0.5
+  entropy_coef: 0.01
+  learning_rate: 0.0003
+  ppo_epochs: 4
+  batch_size: 64
+  # GAE
+  gamma: 0.99
+  lam: 0.95
+  # Entrenamiento
+  n_epochs: 1000
+  episode_len: 252
+  transaction_cost: 0.0025
+  # Datos de entrenamiento (separados del test supervisado 2022+)
+  train_start: '2010-01-01'
+  train_end: '2021-12-31'
+  # Augmentación
+  augmentation_noise: 0.005
+  # Peso del agente RL en el blend final con el ensemble supervisado
+  # 0.20 = 20% RL + 80% ensemble (Transformer + XGBoost + meta-learner)
+  weight: 0.20
+  # Función de recompensa: 'simple' o 'sortino'
+  # sortino: penaliza el downside al cuadrado → menor drawdown a costa de algo de retorno
+  reward_mode: simple
+  sortino_lambda: 2.0

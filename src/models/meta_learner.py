@@ -5,10 +5,18 @@ de mercado actual.
 
 Reemplaza los pesos fijos [0.30, 0.55, 0.15] con una función aprendida:
 
-  meta_features = [prob_long, prob_xgb, prob_short,
-                   vix, rsi, price_vs_ma200, ma50_vs_ma200, realized_vol]
+  meta_features (8) = [prob_long, prob_xgb, prob_short,
+                        vix, rsi, price_vs_ma200, ma50_vs_ma200, realized_vol]
+
+  meta_features (9) = [prob_long, prob_xgb, prob_short,
+                        vix, rsi, price_vs_ma200, ma50_vs_ma200, realized_vol,
+                        prob_rl]   ← Fase F: agente PPO (opcional)
 
   prob_up = LogisticRegression(meta_features)
+
+Compatibilidad: si el modelo guardado tiene n_features_in_=8 y se pasa
+`probs_rl`, el parámetro RL se ignora automáticamente (backward compatible).
+Solo los modelos reentrenados después de train-rl usarán 9 features.
 
 Persistencia: src/models/{TICKER}_meta_{YYYYMMDD_HHMM}.pkl
 """
@@ -63,6 +71,7 @@ def build_meta_features(
     probs_xgb:   np.ndarray,
     X_lstm:      np.ndarray,
     probs_short: np.ndarray | None = None,
+    probs_rl:    np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Construye la matriz de meta-features para el LogisticRegression.
@@ -72,10 +81,12 @@ def build_meta_features(
         probs_xgb:   (n,) probabilidades de XGBoost.
         X_lstm:      (n, window, n_features) ventanas normalizadas.
         probs_short: (n,) probabilidades del Transformer-corto (opcional).
+        probs_rl:    (n,) posiciones del agente PPO (opcional, Fase F).
 
     Returns:
-        (n, 8) — [prob_long, prob_xgb, prob_short, rsi, vix, price_vs_ma200,
-                  ma50_vs_ma200, realized_vol]
+        (n, 8) sin RL  o  (n, 9) con RL
+        [prob_long, prob_xgb, prob_short, rsi, vix, price_vs_ma200,
+         ma50_vs_ma200, realized_vol, (prob_rl)]
     """
     last_day = X_lstm[:, -1, :]  # (n, n_features) — estado del mercado hoy
 
@@ -88,7 +99,7 @@ def build_meta_features(
 
     p_short = probs_short if probs_short is not None else np.zeros(len(probs_long))
 
-    meta = np.column_stack([
+    columns = [
         probs_long,
         probs_xgb,
         p_short,
@@ -97,8 +108,13 @@ def build_meta_features(
         _col(_REGIME_IDX["price_vs_ma200"]),
         _col(_REGIME_IDX["ma50_vs_ma200"]),
         _col(_REGIME_IDX["realized_vol"]),
-    ])
-    return meta
+    ]
+
+    if probs_rl is not None:
+        columns.append(probs_rl)
+        logger.debug("Meta-features: 9 columnas (incluye prob_rl del agente PPO)")
+
+    return np.column_stack(columns)
 
 
 # ── Entrenamiento ─────────────────────────────────────────────────────────────
@@ -110,25 +126,28 @@ def train_meta_learner(
     y:           np.ndarray,
     ticker:      str,
     probs_short: np.ndarray | None = None,
+    probs_rl:    np.ndarray | None = None,
 ) -> tuple:
     """
     Entrena el meta-learner de stacking sobre las predicciones del conjunto de test.
 
     El meta-learner aprende cuándo el régimen de mercado favorece más al
-    Transformer (patrones temporales) vs XGBoost (interacciones tabulares).
+    Transformer (patrones temporales) vs XGBoost (interacciones tabulares)
+    y, si está disponible, al agente PPO (Fase F).
 
     Args:
         probs_long/xgb/short: predicciones de cada modelo base sobre el test set.
         X_lstm:                ventanas del test set (n, window, n_features).
         y:                     etiquetas reales del test set.
         ticker:                símbolo del activo.
+        probs_rl:              (n,) posiciones del agente PPO (opcional, Fase F).
 
     Returns:
         (meta_model, scaler, saved_path)
     """
     ticker = ticker.upper()
 
-    X_meta = build_meta_features(probs_long, probs_xgb, X_lstm, probs_short)
+    X_meta = build_meta_features(probs_long, probs_xgb, X_lstm, probs_short, probs_rl)
 
     # Escalar meta-features (necesario para LR — las probs ya están en [0,1]
     # pero las features de régimen tienen escalas distintas)
@@ -153,6 +172,8 @@ def train_meta_learner(
     # Log de coeficientes para interpretabilidad
     feature_names = ["prob_long", "prob_xgb", "prob_short",
                      "rsi", "vix", "price_vs_ma200", "ma50_vs_ma200", "realized_vol"]
+    if probs_rl is not None:
+        feature_names.append("prob_rl")
     coefs = model.coef_[0]
     for name, coef in zip(feature_names, coefs):
         logger.info("  %-20s  coef=%+.4f", name, coef)
@@ -190,13 +211,23 @@ def meta_predict(
     probs_xgb:   np.ndarray,
     X_lstm:      np.ndarray,
     probs_short: np.ndarray | None = None,
+    probs_rl:    np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Genera predicciones del meta-learner (probas de clase 1).
 
+    Backward compatible: si el modelo guardado tiene n_features_in_=8
+    y se pasa probs_rl, el parámetro RL se ignora automáticamente.
+
     Returns:
         (n,) probabilidades combinadas aprendidas.
     """
-    X_meta   = build_meta_features(probs_long, probs_xgb, X_lstm, probs_short)
+    n_model_features = getattr(model, "n_features_in_", 8)
+    use_rl = probs_rl is not None and n_model_features >= 9
+
+    X_meta   = build_meta_features(
+        probs_long, probs_xgb, X_lstm, probs_short,
+        probs_rl=probs_rl if use_rl else None,
+    )
     X_scaled = scaler.transform(X_meta)
     return model.predict_proba(X_scaled)[:, 1]

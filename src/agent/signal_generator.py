@@ -95,7 +95,18 @@ def generate_signal():
         logger.error("No se pudo cargar el ensemble Transformer: %s", e)
         raise
 
-    # 4. Predicción — ensemble Transformer-largo + XGBoost + Transformer-corto
+    # 4. Fase F — cargar agente RL antes del ensemble (meta-learner necesita prob_rl)
+    _prob_rl_arr = None
+    try:
+        from src.rl.rl_predictor import load_rl_agent, predict_rl
+        _rl_agent = load_rl_agent(ticker_symbol)
+        if _rl_agent is not None:
+            _prob_rl_arr = np.array([predict_rl(_rl_agent, X)])
+            logger.info("Agente RL (PPO) cargado: prob_rl=%.3f", float(_prob_rl_arr[0]))
+    except Exception as rl_exc:
+        logger.debug("Agente RL no disponible (omitido): %s", rl_exc)
+
+    # 5. Predicción — ensemble Transformer-largo + XGBoost + Transformer-corto + RL
     try:
         from src.models.xgboost_model import load_xgboost
         from src.models.ensemble import ensemble_predict
@@ -108,13 +119,15 @@ def generate_signal():
             model_long, xgb_model, X,
             lstm_short=tr_short,
             meta_learner=meta_learner,
+            probs_rl=_prob_rl_arr,
         )
+        rl_str   = " + RL-PPO" if _prob_rl_arr is not None else ""
         mode_str = "meta-learner" if meta_learner is not None else "pesos fijos"
         logger.info(
-            "Predicción: ensemble %d grupos (Transformer×%d + XGBoost%s) [%s]",
+            "Predicción: ensemble %d grupos (Transformer×%d + XGBoost%s%s) [%s]",
             n_models, len(model_long.wrappers),
             f" + Transformer-corto×{len(tr_short.wrappers)}" if tr_short else "",
-            mode_str,
+            rl_str, mode_str,
         )
     except FileNotFoundError:
         prob_up = float(model_long.predict(X, verbose=0)[0, 0])

@@ -208,6 +208,18 @@ def cmd_train(args: argparse.Namespace) -> None:
     if _probs_long_te is None:
         _probs_long_te = _probs_xgb_te  # fallback si Transformer excluido
 
+    # Step 8b — si existe agente RL, incluir prob_rl como 9ª meta-feature
+    _probs_rl_te = None
+    try:
+        from src.rl.rl_predictor import load_rl_agent, predict_rl_batch, get_latest_rl_path
+        if get_latest_rl_path(ticker):
+            _rl_agent = load_rl_agent(ticker)
+            if _rl_agent is not None:
+                _probs_rl_te = predict_rl_batch(_rl_agent, X_test)
+                print("Agente RL detectado — meta-learner incluirá prob_rl (9 features)")
+    except Exception as _rl_e:
+        logger.debug("Agente RL no disponible para meta-learner: %s", _rl_e)
+
     _, _, meta_path = train_meta_learner(
         probs_long=_probs_long_te,
         probs_xgb=_probs_xgb_te,
@@ -215,6 +227,7 @@ def cmd_train(args: argparse.Namespace) -> None:
         y=y_test,
         ticker=ticker,
         probs_short=_probs_short_te,
+        probs_rl=_probs_rl_te,
     )
     print(f"Meta-learner       guardado en: {meta_path}\n")
 
@@ -289,6 +302,48 @@ def cmd_backtest(args: argparse.Namespace) -> None:
         print(f"\n  AVISO: modelos no disponibles — se usó RSI+Bollinger.")
         print(f"  Para usar el ensemble entrena primero: python -m src.main train")
     print("=" * w + "\n")
+
+
+def cmd_train_rl(args: argparse.Namespace) -> None:
+    """
+    Fase F — entrena el agente PPO (Deep Reinforcement Learning).
+
+    Pipeline:
+      1. Descarga datos históricos desde rl.train_start hasta rl.train_end
+      2. Entrena PPO con LSTM Actor-Critic + distribución Beta
+      3. Evalúa en el periodo test (2022+) con métricas comparables al backtest
+      4. Guarda el modelo en src/models/{TICKER}_rl_{ts}.pt
+
+    Tras entrenar, el agente se integra automáticamente en 'signal' y 'backtest'
+    como componente adicional (peso configurable en rl.weight del settings.yaml).
+
+    Para incluir prob_rl en el meta-learner, re-ejecutar:
+      python -m src.main train --ticker GOOGL
+    """
+    ticker = _resolve_ticker(args.ticker)
+    logger.info("=== MODO TRAIN-RL | ticker=%s ===", ticker)
+
+    from src.rl.trainer import train_rl_agent, evaluate_rl_agent
+
+    agent, path = train_rl_agent(
+        ticker=ticker,
+        n_epochs=args.epochs or None,
+        verbose=not args.quiet,
+    )
+
+    print(f"\n[RL] Modelo guardado: {path}")
+
+    if not args.no_eval:
+        print("[RL] Evaluando en conjunto de test (2022+ — mismo que backtest supervisado)...")
+        evaluate_rl_agent(agent, ticker=ticker, verbose=True)
+
+    print(
+        "\n[RL] Siguiente paso recomendado:\n"
+        f"  1. Reentrenar meta-learner con RL como feature:\n"
+        f"       python -m src.main train --ticker {ticker}\n"
+        f"  2. Ver impacto del agente RL en backtest:\n"
+        f"       python -m src.main backtest --ticker {ticker}\n"
+    )
 
 
 def cmd_simulate(args: argparse.Namespace) -> None:
@@ -874,6 +929,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_bs.add_argument("--overwrite", action="store_true",
                       help="Sobreescribir entradas existentes en el caché")
 
+    # train-rl
+    p_rl = sub.add_parser(
+        "train-rl",
+        help="Fase F — entrena el agente PPO (Deep RL) para trading de posición",
+    )
+    p_rl.add_argument("--ticker",   default=None,  help="Símbolo del activo (ej. GOOGL)")
+    p_rl.add_argument("--epochs",   default=None,  type=int,
+                      help="Épocas de entrenamiento (default: rl.n_epochs del config)")
+    p_rl.add_argument("--no-eval",  action="store_true", dest="no_eval",
+                      help="Omitir evaluación en test set tras entrenamiento")
+    p_rl.add_argument("--quiet",    action="store_true",
+                      help="Suprimir progreso por pantalla")
+
     # simulate
     p_sim = sub.add_parser(
         "simulate",
@@ -896,6 +964,7 @@ def main() -> None:
 
     dispatch = {
         "train":                   cmd_train,
+        "train-rl":                cmd_train_rl,
         "signal":                  cmd_signal,
         "backtest":                cmd_backtest,
         "history":                 cmd_history,

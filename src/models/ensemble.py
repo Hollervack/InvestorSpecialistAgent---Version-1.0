@@ -88,6 +88,7 @@ def ensemble_predict(
     lstm_short=None,
     weights=None,
     meta_learner=None,
+    probs_rl: np.ndarray | None = None,
 ) -> float:
     """
     Combina LSTM-largo, XGBoost y (opcionalmente) LSTM-corto en una probabilidad.
@@ -124,12 +125,14 @@ def ensemble_predict(
     if meta_learner is not None:
         ml_model, ml_scaler = meta_learner
         p_short_arr = np.array([prob_short_val])
+        p_rl_arr    = probs_rl if probs_rl is not None else None
         prob_combined = float(_meta_predict_fn()(
             ml_model, ml_scaler,
             np.array([prob_long]),
             np.array([prob_xgb]),
             X_lstm,
             probs_short=p_short_arr,
+            probs_rl=p_rl_arr,
         )[0])
         logger.debug(
             "Meta-learner | long=%.3f | xgb=%.3f | short=%.3f | combined=%.3f",
@@ -151,6 +154,17 @@ def ensemble_predict(
             prob_long, w_long, prob_xgb, w_xgb, prob_combined,
         )
 
+    # Blend RL cuando no hay meta-learner (peso fijo desde config)
+    if probs_rl is not None:
+        try:
+            from src.rl.trainer import get_rl_config
+            rl_w = get_rl_config().get("weight", 0.20)
+        except Exception:
+            rl_w = 0.20
+        prob_rl_val   = float(probs_rl[0]) if hasattr(probs_rl, "__len__") else float(probs_rl)
+        prob_combined = (1.0 - rl_w) * prob_combined + rl_w * prob_rl_val
+        logger.debug("RL blend | prob_rl=%.3f | peso=%.2f | final=%.3f", prob_rl_val, rl_w, prob_combined)
+
     return prob_combined
 
 
@@ -161,6 +175,7 @@ def ensemble_predict_batch(
     lstm_short=None,
     weights=None,
     meta_learner=None,
+    probs_rl: np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Versión batch de ensemble_predict para calibración, backtest y walk-forward.
@@ -194,11 +209,21 @@ def ensemble_predict_batch(
             ml_model, ml_scaler,
             probs_long, probs_xgb, X_lstm,
             probs_short=probs_short,
+            probs_rl=probs_rl,
         )
 
     # ── Fallback: promedio ponderado (pesos fijos) ──────────────────────────
     combined = w_long * probs_long + w_xgb * probs_xgb
     if probs_short is not None:
         combined += w_short * probs_short
+
+    # Blend RL cuando no hay meta-learner (peso fijo desde config)
+    if probs_rl is not None:
+        try:
+            from src.rl.trainer import get_rl_config
+            rl_w = get_rl_config().get("weight", 0.20)
+        except Exception:
+            rl_w = 0.20
+        combined = (1.0 - rl_w) * combined + rl_w * probs_rl
 
     return combined
