@@ -859,19 +859,29 @@ def cmd_schedule(args: argparse.Namespace) -> None:
     from datetime import datetime
     from zoneinfo import ZoneInfo
 
-    ticker      = _resolve_ticker(args.ticker)
-    run_time    = get("scheduler", "run_time")
-    check_min   = get("scheduler", "check_interval_min") or 30
-    cooldown_h  = get("scheduler", "urgent_cooldown_hours") or 2
+    ticker     = _resolve_ticker(args.ticker)
+    run_time   = get("scheduler", "run_time")
+    check_min  = get("scheduler", "check_interval_min") or 30
+    cooldown_h = get("scheduler", "urgent_cooldown_hours") or 2
 
     run_times = [run_time] if isinstance(run_time, str) else list(run_time)
+
+    # Inicializar executor Alpaca (opcional — si no hay credenciales, modo solo-señales)
+    executor = None
+    try:
+        from src.execution.alpaca_executor import AlpacaExecutor, CredentialsError
+        executor = AlpacaExecutor(paper=True)
+        print("Ejecución automática: Alpaca PAPER activada")
+        logger.info("AlpacaExecutor iniciado — órdenes automáticas activas")
+    except Exception as _exc:
+        print(f"Ejecución automática: desactivada (modo solo-señales) — {_exc}")
+        logger.info("Alpaca no disponible: %s", _exc)
 
     logger.info("=== MODO SCHEDULE | ticker=%s | horas=%s ===", ticker, run_times)
     print(f"Scheduler activo — señal de {ticker} a las: {', '.join(run_times)}")
     print(f"Monitoreo urgente: cada {check_min} min en horario de mercado (9:30–16:00 ET)")
     print("Pulsa Ctrl+C para detener.\n")
 
-    # Estado de deduplicación para alertas urgentes (en memoria, solo esta sesión)
     _urgent: dict = {"last_signal": None, "last_ts": None}
 
     def _is_market_hours() -> bool:
@@ -882,46 +892,78 @@ def cmd_schedule(args: argparse.Namespace) -> None:
         close_ = now_et.replace(hour=16, minute=0,  second=0, microsecond=0)
         return open_ <= now_et <= close_
 
+    def _execute(signal: str, prob_up: float, current_price: float) -> None:
+        """Coloca orden en Alpaca si el executor está disponible. Silencioso si no lo está."""
+        if executor is None:
+            return
+        try:
+            result = executor.place_order(ticker, signal, prob_up, current_price)
+            if result.side not in ("BUY", "SELL"):
+                return
+            logger.info("Orden Alpaca: %s", result.message)
+            from src.notifications.telegram_notifier import send_telegram_message
+            icon         = "🟢" if result.side == "BUY" else "🔴"
+            notional_str = f"${result.notional:,.2f}" if result.notional else "—"
+            send_telegram_message(
+                f"{icon} <b>ORDEN EJECUTADA — {ticker} [PAPER]</b>\n\n"
+                f"💰 Precio: <b>${current_price:.2f}</b>\n"
+                f"🎯 Señal: <b>{signal}</b>  ({prob_up:.0%})\n"
+                f"📋 {result.side}  {notional_str}\n"
+                f"🆔 {result.order_id}"
+            )
+        except Exception as exc:
+            logger.error("Error al ejecutar orden Alpaca: %s", exc)
+
     def _job():
         logger.info("Scheduler: ejecutando señal para %s", ticker)
         try:
-            args_signal = argparse.Namespace(ticker=ticker)
-            cmd_signal(args_signal)
-        except Exception as e:
-            logger.error("Error durante la ejecución programada: %s", e)
+            from src.utils import config as cfg_module
+            cfg_module.load_config()["data"]["ticker"] = ticker
+
+            from src.database.performance_tracker import evaluate_pending_signals
+            from src.agent.signal_generator import generate_signal
+            from src.database.signal_store import save_signal
+
+            evaluate_pending_signals(ticker)
+            signal, prob_up, current_price = generate_signal()
+            save_signal(
+                ticker=ticker, current_price=current_price, signal=signal,
+                reason="scheduler automático", predicted_price=prob_up, source="schedule",
+            )
+            _execute(signal, prob_up, current_price)
+        except Exception as exc:
+            logger.error("Error durante la ejecución programada: %s", exc)
 
     def _urgent_check():
         if not _is_market_hours():
             return
         logger.info("Scheduler: check urgente para %s", ticker)
 
-        # Resolver ticker en config para que signal_generator lo use
         from src.utils import config as cfg_module
         cfg_module.load_config()["data"]["ticker"] = ticker
 
         try:
             from src.agent.signal_generator import check_urgent_threshold
-            triggered, prob_up, signal = check_urgent_threshold()
-        except Exception as e:
-            logger.error("Error en check urgente: %s", e)
+            triggered, prob_up, signal, current_price = check_urgent_threshold()
+        except Exception as exc:
+            logger.error("Error en check urgente: %s", exc)
             return
 
         if not triggered:
             return
 
-        now = datetime.now()
-        last_ts     = _urgent["last_ts"]
-        last_signal = _urgent["last_signal"]
-        cooldown_ok = last_ts is None or (now - last_ts).total_seconds() / 3600 >= cooldown_h
-        signal_changed = signal != last_signal
+        now            = datetime.now()
+        cooldown_ok    = (_urgent["last_ts"] is None or
+                          (now - _urgent["last_ts"]).total_seconds() / 3600 >= cooldown_h)
+        signal_changed = signal != _urgent["last_signal"]
 
         if signal_changed or cooldown_ok:
             _urgent["last_signal"] = signal
             _urgent["last_ts"]     = now
-            logger.info("Alerta urgente enviada: %s prob_up=%.1f%%", signal, prob_up * 100)
+            logger.info("Alerta urgente: %s prob_up=%.1f%%", signal, prob_up * 100)
+            _execute(signal, prob_up, current_price)
 
     def _retrain_check():
-        """Comprueba hit rate semanal y reenttrena si es necesario."""
         logger.info("Scheduler: comprobando hit rate para posible reentrenamiento (%s)", ticker)
         try:
             from src.database.performance_tracker import check_and_retrain
@@ -935,8 +977,8 @@ def cmd_schedule(args: argparse.Namespace) -> None:
                     "Reentrenamiento disparado: hit_rate=%.1f%% | %s",
                     result["hit_rate"] * 100, result["message"],
                 )
-        except Exception as e:
-            logger.error("Error en check_and_retrain: %s", e)
+        except Exception as exc:
+            logger.error("Error en check_and_retrain: %s", exc)
 
     for hora in run_times:
         schedule.every().day.at(hora).do(_job)
@@ -945,7 +987,6 @@ def cmd_schedule(args: argparse.Namespace) -> None:
     schedule.every(check_min).minutes.do(_urgent_check)
     logger.info("Check urgente programado cada %d min durante horario de mercado", check_min)
 
-    # Check de reentrenamiento automático: cada lunes a las 16:00 (después del cierre)
     schedule.every().monday.at("16:00").do(_retrain_check)
     logger.info("Check de reentrenamiento automático: cada lunes a las 16:00")
 
