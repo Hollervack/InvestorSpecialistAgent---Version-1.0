@@ -1,10 +1,17 @@
 """
 Cache incremental de datos OHLCV para evitar descargas completas en cada señal.
 
-Primera ejecución: descarga el período completo (fallback_period, por defecto 2y).
-Ejecuciones siguientes: descarga solo los días faltantes desde la última fecha en caché.
+Estrategia:
+  - El fichero pickle solo almacena barras COMPLETAS (días cerrados, hasta ayer).
+  - La barra del día actual se descarga siempre en tiempo real y NO se persiste,
+    garantizando que cada señal use el precio más reciente durante la sesión.
 
-Formato de almacenamiento: pickle (preserva dtypes y DatetimeIndex sin dependencias extra).
+Primera ejecución (cold start): descarga fallback_period completo.
+Ejecuciones siguientes:
+  1. Actualiza el cache con los días completos pendientes (hasta ayer).
+  2. Descarga la barra de hoy en tiempo real y la añade en memoria (sin guardar).
+
+Formato de almacenamiento: pickle (preserva dtypes y DatetimeIndex sin deps extra).
 Ubicación: data/cache/{TICKER}_ohlcv.pkl
 """
 from __future__ import annotations
@@ -29,60 +36,87 @@ def _strip_tz(df: pd.DataFrame) -> pd.DataFrame:
 
 def get_cached_ohlcv(ticker: str, fallback_period: str = "2y") -> pd.DataFrame:
     """
-    Devuelve datos OHLCV del ticker usando caché local + actualización incremental.
+    Devuelve datos OHLCV del ticker con el precio más reciente disponible.
 
-    - Primera vez: descarga fallback_period completo y guarda en caché.
-    - Siguientes veces: carga caché, comprueba última fecha y solo descarga días nuevos.
+    El cache local almacena solo días completos (barras cerradas hasta ayer).
+    La barra del día actual se descarga en tiempo real en cada llamada y se
+    añade al DataFrame devuelto, pero no se persiste en disco.
 
     Args:
         ticker: símbolo de Yahoo Finance (ej. "GOOGL", "^VIX", "QQQ").
         fallback_period: período yfinance para el cold start (ej. "2y", "5y").
 
     Returns:
-        DataFrame con índice DatetimeIndex tz-naive y columnas OHLCV estándar.
+        DataFrame con índice DatetimeIndex tz-naive, barras históricas completas
+        más la barra parcial del día actual si el mercado está abierto.
     """
     _CACHE_DIR.mkdir(parents=True, exist_ok=True)
     safe_name = ticker.replace("^", "IDX_").replace("/", "_")
     cache_path = _CACHE_DIR / f"{safe_name}_ohlcv.pkl"
 
+    today = pd.Timestamp.now().normalize()
+
     if cache_path.exists():
         df_cached = _strip_tz(pd.read_pickle(cache_path))
         last_date = df_cached.index.max()
-        today = pd.Timestamp.now().normalize()
 
-        # Caché vigente si la última fecha es hoy o ayer (mercado aún no ha cerrado)
-        if last_date.date() >= (today - pd.Timedelta(days=1)).date():
-            logger.debug("Cache %s vigente (última fecha: %s)", ticker, last_date.date())
-            return df_cached
+        # Paso 1: actualizar el cache con días completos pendientes (hasta ayer)
+        # end=today es exclusivo en yfinance → descarga hasta ayer inclusive
+        if last_date.date() < (today - pd.Timedelta(days=1)).date():
+            start = (last_date + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+            end   = today.strftime("%Y-%m-%d")
+            logger.info("Actualizando caché %s desde %s hasta %s...", ticker, start, end)
+            try:
+                df_new = _strip_tz(yf.Ticker(ticker).history(start=start, end=end))
+                if not df_new.empty:
+                    df_cached = pd.concat([df_cached, df_new])
+                    df_cached = df_cached[~df_cached.index.duplicated(keep="last")].sort_index()
+                    df_cached.to_pickle(cache_path)
+                    logger.info("Caché %s actualizado: +%d barras nuevas", ticker, len(df_new))
+            except Exception as exc:
+                logger.warning("Error actualizando caché %s: %s", ticker, exc)
 
-        # Actualización incremental: solo días posteriores a la última fecha en caché
-        start = (last_date + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-        logger.info("Actualizando caché %s desde %s...", ticker, start)
-        try:
-            df_new = _strip_tz(yf.Ticker(ticker).history(start=start))
-            if not df_new.empty:
-                df = pd.concat([df_cached, df_new])
-                df = df[~df.index.duplicated(keep="last")].sort_index()
-                df.to_pickle(cache_path)
-                logger.info("Caché %s actualizado: +%d filas nuevas", ticker, len(df_new))
-                return df
-            logger.debug("Sin datos nuevos para %s — caché ya al día", ticker)
-        except Exception as exc:
-            logger.warning(
-                "Error actualizando caché %s: %s — usando caché existente", ticker, exc
-            )
-        return df_cached
+        # Paso 2: añadir barra de hoy en tiempo real (sin persistir)
+        return _append_todays_bar(ticker, df_cached, today)
 
     # Cold start: descarga completa
     logger.info("Cold start caché %s (period=%s)...", ticker, fallback_period)
-    df = _strip_tz(yf.Ticker(ticker).history(period=fallback_period))
-    if df.empty:
+    df_full = _strip_tz(yf.Ticker(ticker).history(period=fallback_period))
+    if df_full.empty:
         logger.warning("Cold start %s devolvió DataFrame vacío", ticker)
+        return df_full
+
+    # Guardar solo días completos (excluir barra parcial de hoy)
+    df_to_save = df_full[df_full.index < today]
+    df_to_save.to_pickle(cache_path)
+    logger.info("Caché %s creado: %d barras (%s → %s)", ticker, len(df_to_save),
+                df_to_save.index.min().date(), df_to_save.index.max().date())
+
+    return df_full  # devolver con hoy incluido aunque no se haya persistido
+
+
+def _append_todays_bar(ticker: str, df_cached: pd.DataFrame, today: pd.Timestamp) -> pd.DataFrame:
+    """
+    Descarga la barra del día actual en tiempo real y la une al DataFrame histórico.
+    Si el mercado está cerrado (fin de semana, festivo) devuelve df_cached tal cual.
+    La barra de hoy NO se guarda en disco.
+    """
+    try:
+        df_today = _strip_tz(yf.Ticker(ticker).history(period="1d"))
+        if df_today.empty:
+            logger.debug("Sin barra de hoy para %s (mercado cerrado o festivo)", ticker)
+            return df_cached
+
+        # Eliminar cualquier fila de hoy que pudiera haber en cache antes de añadir
+        df_base = df_cached[df_cached.index < today]
+        df = pd.concat([df_base, df_today])
+        df = df[~df.index.duplicated(keep="last")].sort_index()
+        logger.debug("Precio en tiempo real %s: %.4f", ticker, df["Close"].iloc[-1])
         return df
-    df.to_pickle(cache_path)
-    logger.info("Caché %s creado: %d filas (%s → %s)", ticker, len(df),
-                df.index.min().date(), df.index.max().date())
-    return df
+
+    except Exception as exc:
+        logger.warning("No se pudo obtener precio en tiempo real de %s: %s — usando caché", ticker, exc)
+        return df_cached
 
 
 def invalidate_cache(ticker: str) -> None:
