@@ -36,7 +36,8 @@ InvestorSpecialistAgent analiza datos de mercado en tiempo real para generar se�
 - Aplica umbral de incertidumbre epistémica (std ensemble > 0.12 → ESPERA)
 - Valida históricamente con backtest y walk-forward
 - Se reentrena automáticamente si el hit rate reciente cae por debajo del 55%
-- Envía alertas formateadas por Telegram
+- **Ejecuta órdenes automáticamente en Alpaca** (paper o live) con position sizing adaptativo
+- Envía alertas formateadas por Telegram — señal del día y confirmación de orden ejecutada
 
 **Resultados backtest 2022-2026 (Fase F — mejor resultado histórico):**
 hit_rate=65.4% | return=+899% | Sharpe=7.71 | max_dd=-18.2% | vs Buy&Hold +220%
@@ -81,6 +82,12 @@ hit_rate=65.4% | return=+899% | Sharpe=7.71 | max_dd=-18.2% | vs Buy&Hold +220%
                             │
                 ┌───────────▼───────────────┐
                 │   SQLite + Telegram alert  │
+                └───────────┬───────────────┘
+                            │
+                ┌───────────▼───────────────┐
+                │    ALPACA EXECUTOR         │
+                │  BUY notional / SELL qty   │
+                │  position sizing adaptativo│
                 └───────────────────────────┘
 ```
 
@@ -122,7 +129,13 @@ cp .env.example .env
 ```env
 TELEGRAM_BOT_TOKEN=<token de tu bot>
 TELEGRAM_CHAT_ID=<tu chat id>
+
+# Alpaca paper trading (opcional — sin estas claves el sistema solo genera señales)
+ALPACA_API_KEY=PKxxxxxxxxxxxxxxxxxx
+ALPACA_SECRET_KEY=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
+
+Las claves de Alpaca se obtienen en el dashboard de `alpaca.markets` → Paper Trading → API Keys. El `.env` está en `.gitignore` — las claves nunca se suben al repositorio.
 
 ---
 
@@ -176,6 +189,11 @@ rl:
   weight: 0.20                  # Peso del RL en el blend (20%)
   reward_mode: simple           # 'simple' o 'sortino'
   sortino_lambda: 2.0
+
+alpaca:
+  paper: true                   # false para cuenta live
+  position_size_pct: 0.20       # 20% del equity por operación base
+  max_position_pct: 0.50        # máximo 50% del equity en una posición
 
 scheduler:
   run_time: "15:00"
@@ -333,13 +351,42 @@ python -m src.main history --ticker GOOGL --limit 20
 
 ---
 
+### `paper-trade` — Ejecutar señal en Alpaca ahora mismo
+
+```bash
+python -m src.main paper-trade --ticker GOOGL
+python -m src.main paper-trade --ticker GOOGL --dry-run   # simula sin operar
+```
+
+Genera la señal del día y la ejecuta inmediatamente en Alpaca (paper o live según configuración). Muestra estado de cuenta y posición actual antes de operar. Envía dos notificaciones Telegram: señal del día + confirmación de orden.
+
+**Position sizing:**
+
+| Señal | Acción | Importe |
+|-------|--------|---------|
+| COMPRA_FUERTE | BUY | 30% del equity |
+| COMPRA | BUY | 20% del equity |
+| VENDE | SELL parcial | 50% de la posición abierta |
+| VENDE_FUERTE | SELL total | Cierra toda la posición |
+| ESPERA | SKIP | No opera |
+
+Requiere `ALPACA_API_KEY` y `ALPACA_SECRET_KEY` en `.env`.
+
+---
+
 ### `schedule` — Ejecución automática diaria
 
 ```bash
 python -m src.main schedule --ticker GOOGL
 ```
 
-Ejecuta la señal diariamente a la hora configurada. Incluye job semanal de reentrenamiento automático (lunes 16:00) si el hit rate reciente cae por debajo del 55%.
+Modo autónomo completo: genera señal y coloca orden en Alpaca de forma automática. Si no hay credenciales Alpaca, funciona en modo solo-señales sin cambios.
+
+| Job | Cuándo | Acción |
+|-----|--------|--------|
+| Señal diaria | 15:00 (configurable) | Genera señal → coloca orden → notifica Telegram |
+| Check urgente | Cada 30 min en horario de mercado | Si prob > 0.75 o < 0.25 → orden inmediata |
+| Reentrenamiento | Cada lunes 16:00 | Si hit_rate < 55% en últimas 30 señales → reentrenar |
 
 ---
 
@@ -620,6 +667,8 @@ InvestorSpecialistAgent/
 │   │   ├── walkforward.py             # Validación walk-forward
 │   │   ├── calibration.py             # Platt Scaling (opcional)
 │   │   └── optuna_tuner.py            # Búsqueda bayesiana de hiperparámetros
+│   ├── execution/
+│   │   └── alpaca_executor.py         # Cliente Alpaca: BUY/SELL con position sizing
 │   ├── notifications/
 │   │   └── telegram_notifier.py       # Envío de alertas a Telegram
 │   ├── rl/
@@ -656,10 +705,14 @@ python -m src.main train --ticker GOOGL
 python -m src.main backtest --ticker GOOGL
 python -m src.main walkforward --ticker GOOGL
 
-# 5. Señal diaria
+# 5. Señal diaria (solo señal, sin ejecución)
 python -m src.main signal --ticker GOOGL
 
-# 6. Scheduler automático
+# 6. Ejecutar señal en Alpaca manualmente
+python -m src.main paper-trade --ticker GOOGL --dry-run   # prueba
+python -m src.main paper-trade --ticker GOOGL             # opera en paper
+
+# 7. Scheduler automático (señal + ejecución Alpaca + reentrenamiento)
 python -m src.main schedule --ticker GOOGL
 ```
 
@@ -688,6 +741,7 @@ PyYAML
 python-dotenv
 requests                 # API de Telegram
 schedule                 # Scheduler de ejecución diaria
+alpaca-py                # Ejecución de órdenes en Alpaca (paper/live)
 streamlit                # Dashboard web (opcional)
 matplotlib
 pytest
