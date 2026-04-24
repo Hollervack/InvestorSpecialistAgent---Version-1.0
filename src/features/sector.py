@@ -55,20 +55,17 @@ def add_sector_features(df: pd.DataFrame) -> pd.DataFrame:
     if df.index.tz is not None:
         df.index = df.index.tz_localize(None)
 
-    start = df.index.min() - pd.Timedelta(days=10)
-    end   = df.index.max() + pd.Timedelta(days=1)
-
     try:
-        import yfinance as yf
+        from src.data.cache_manager import get_cached_ohlcv
 
         logger.debug(
-            "Descargando %s y %s (%s → %s)...",
+            "Cargando %s y %s (caché incremental, rango df: %s → %s)...",
             SECTOR_ETF, COMPETITOR,
             df.index.min().date(), df.index.max().date(),
         )
 
-        qqq_raw  = yf.Ticker(SECTOR_ETF).history(start=start, end=end)["Close"]
-        meta_raw = yf.Ticker(COMPETITOR).history(start=start, end=end)["Close"]
+        qqq_raw  = get_cached_ohlcv(SECTOR_ETF)["Close"]
+        meta_raw = get_cached_ohlcv(COMPETITOR)["Close"]
 
         qqq  = _strip_tz(qqq_raw).reindex(df.index).ffill()
         meta = _strip_tz(meta_raw).reindex(df.index).ffill()

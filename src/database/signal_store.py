@@ -15,12 +15,14 @@ logger = get_logger(__name__)
 
 
 def _db_path() -> str:
+    """Devuelve la ruta de la base de datos SQLite, creando el directorio si no existe."""
     path = get("database", "path")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     return path
 
 
 def _connect() -> sqlite3.Connection:
+    """Abre una conexión SQLite con row_factory configurado para acceso por nombre de columna."""
     conn = sqlite3.connect(_db_path())
     conn.row_factory = sqlite3.Row
     return conn

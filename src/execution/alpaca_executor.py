@@ -37,6 +37,7 @@ _BUY_CONVICTION = {
 
 @dataclass
 class OrderResult:
+    """Resultado de una orden enviada (o simulada) a Alpaca."""
     symbol:   str
     side:     str     # "BUY" | "SELL" | "SKIP"
     qty:      float
@@ -48,6 +49,7 @@ class OrderResult:
 
 
 class CredentialsError(ValueError):
+    """Se lanza cuando faltan las credenciales de Alpaca en env/config."""
     pass
 
 
@@ -95,6 +97,7 @@ class AlpacaExecutor:
     # ── Account ────────────────────────────────────────────────────────────────
 
     def get_account(self) -> dict:
+        """Devuelve equity, cash, buying_power y status de la cuenta Alpaca."""
         acc = self._client.get_account()
         return {
             "equity":       float(acc.equity),
@@ -106,6 +109,7 @@ class AlpacaExecutor:
     # ── Positions ──────────────────────────────────────────────────────────────
 
     def get_position(self, ticker: str) -> Optional[dict]:
+        """Devuelve la posición abierta para el ticker o None si no existe."""
         try:
             pos = self._client.get_open_position(ticker.upper())
             return {
@@ -147,15 +151,43 @@ class AlpacaExecutor:
         acc      = self.get_account()
         position = self.get_position(ticker)
 
+        # Capturar P&L realizado antes de que la posición se cierre
+        pnl_usd = position["unrealized_pl"]  * 1.0 if signal in _SELL_SIGNALS and position else None
+        pnl_pct = position["unrealized_plpc"] * 100 if signal in _SELL_SIGNALS and position else None
+
         if signal in _BUY_SIGNALS:
-            return self._buy(ticker, signal, acc, current_price,
-                             position, position_size_pct, max_position_pct, dry_run)
-        return self._sell(ticker, signal, position, acc["buying_power"], dry_run)
+            result = self._buy(ticker, signal, acc, current_price,
+                               position, position_size_pct, max_position_pct, dry_run)
+        else:
+            result = self._sell(ticker, signal, position, acc["buying_power"], dry_run)
+
+        if not result.dry_run and result.side in ("BUY", "SELL"):
+            try:
+                from src.data.trade_logger import log_trade
+                log_trade(
+                    ticker=ticker,
+                    side=result.side,
+                    qty=result.qty,
+                    notional=result.notional,
+                    current_price=current_price,
+                    signal=signal,
+                    prob_up=prob_up,
+                    order_id=result.order_id,
+                    status=result.status,
+                    paper=self.paper,
+                    pnl_usd=pnl_usd if result.side == "SELL" else None,
+                    pnl_pct=pnl_pct if result.side == "SELL" else None,
+                )
+            except Exception as exc:
+                logger.warning("No se pudo registrar operación en trades_log.csv: %s", exc)
+
+        return result
 
     def _buy(
         self, ticker, signal, acc, price,
         position, size_pct, max_pct, dry_run,
     ) -> OrderResult:
+        """Calcula el importe nocional y envía una orden de compra de mercado."""
         from alpaca.trading.requests import MarketOrderRequest
         from alpaca.trading.enums    import OrderSide, TimeInForce
 
@@ -193,6 +225,7 @@ class AlpacaExecutor:
         return OrderResult(ticker, "BUY", 0, notional, str(order.id), str(order.status), False, msg)
 
     def _sell(self, ticker, signal, position, buying_power, dry_run) -> OrderResult:
+        """Cierra parcial (VENDE 50%) o totalmente (VENDE_FUERTE 100%) la posición abierta."""
         if not position:
             msg = f"SELL omitido: no hay posición abierta en {ticker}"
             logger.info(msg)
@@ -234,6 +267,7 @@ class AlpacaExecutor:
     # ── Utilities ─────────────────────────────────────────────────────────────
 
     def get_orders(self, limit: int = 10) -> list:
+        """Devuelve las últimas N órdenes (ALL status) del historial de Alpaca."""
         from alpaca.trading.requests import GetOrdersRequest
         from alpaca.trading.enums    import QueryOrderStatus
         req    = GetOrdersRequest(status=QueryOrderStatus.ALL, limit=limit)
@@ -253,6 +287,7 @@ class AlpacaExecutor:
         ]
 
     def close_all(self, dry_run: bool = False) -> None:
+        """Cierra todas las posiciones abiertas y cancela órdenes pendientes."""
         if dry_run:
             logger.info("[DRY-RUN] close_all — no se opera")
             return

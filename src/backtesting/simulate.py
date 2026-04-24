@@ -32,6 +32,7 @@ SELL_SIGNALS = {"VENDE", "VENDE_FUERTE"}
 
 
 def _load_ensemble_models(ticker: str):
+    """Carga los modelos LSTM (Keras) + XGBoost para la simulación de portfolio."""
     from tensorflow.keras.models import load_model
     from src.models.lstm_model import get_latest_model_path, get_latest_short_model_path
     from src.models.xgboost_model import load_xgboost
@@ -70,6 +71,7 @@ def _ensemble_signal(
     bb_lower: float,
     current_price: float,
 ) -> str:
+    """Aplica las reglas de señal (5 niveles + Bollinger fallback) y devuelve la señal."""
     strong_threshold = get("signals", "strong_threshold")
     lstm_threshold   = get("signals", "lstm_threshold")
     rsi_overbought   = get("signals", "rsi_overbought")
@@ -93,12 +95,14 @@ def _ensemble_signal(
 
 
 def _max_drawdown_series(equity: np.ndarray) -> float:
+    """Calcula el máximo drawdown (%) sobre el array de equity acumulado."""
     peak = np.maximum.accumulate(equity)
     dd   = (equity - peak) / peak
     return float(dd.min() * 100) if len(dd) else 0.0
 
 
 def _sharpe(daily_returns: np.ndarray, periods_per_year: int = 252) -> float:
+    """Calcula el Sharpe ratio anualizado sobre retornos diarios del portfolio."""
     if len(daily_returns) < 2 or daily_returns.std() == 0:
         return 0.0
     return float(daily_returns.mean() / daily_returns.std() * np.sqrt(periods_per_year))

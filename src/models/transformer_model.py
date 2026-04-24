@@ -98,6 +98,7 @@ class TransformerWrapper:
         return probs.reshape(-1, 1)   # (n, 1) — igual que Keras model.predict()
 
     def save(self, path: str) -> None:
+        """Guarda state_dict en .pt y la configuración del modelo en .json junto al fichero."""
         os.makedirs(os.path.dirname(path), exist_ok=True)
         torch.save(self.model.state_dict(), path)
         cfg_path = path.replace(".pt", "_config.json")
@@ -117,6 +118,7 @@ class TransformerWrapper:
 
     @classmethod
     def load(cls, path: str) -> TransformerWrapper:
+        """Reconstruye un TransformerWrapper desde el .pt y el _config.json asociado."""
         cfg_path = path.replace(".pt", "_config.json")
         with open(cfg_path) as f:
             config = json.load(f)
@@ -141,6 +143,7 @@ class TransformerWrapper:
 # ── Versionado ─────────────────────────────────────────────────────────────────
 
 def _transformer_filename(ticker: str, variant: str = "long") -> str:
+    """Genera la ruta de destino para un nuevo Transformer con timestamp."""
     ts = datetime.now().strftime("%Y%m%d_%H%M")
     return os.path.join(MODELS_DIR, f"{ticker.upper()}_transformer_{variant}_{ts}.pt")
 

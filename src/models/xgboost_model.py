@@ -30,6 +30,7 @@ MODELS_DIR = "src/models"
 # ── Versionado ────────────────────────────────────────────────────────────────
 
 def _xgb_filename(ticker: str) -> str:
+    """Genera la ruta de destino para un nuevo modelo XGBoost con timestamp."""
     ts = datetime.now().strftime("%Y%m%d_%H%M")
     return os.path.join(MODELS_DIR, f"{ticker.upper()}_xgb_{ts}.pkl")
 

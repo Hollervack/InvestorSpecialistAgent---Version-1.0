@@ -1,7 +1,7 @@
 import numpy as np
-import yfinance as yf
 from sklearn.preprocessing import MinMaxScaler
 
+from src.data.cache_manager import get_cached_ohlcv
 from src.features.indicators import calculate_all_indicators
 from src.models.transformer_model import (
     get_latest_transformer_ensemble,
@@ -24,13 +24,12 @@ def get_fresh_data(window: int = None) -> "pd.DataFrame":
     period = get("data", "period_live")
     window = window or get("model", "window")
 
-    logger.info("Descargando datos frescos de %s (period=%s)...", ticker_symbol, period)
+    logger.info("Cargando datos de %s (period=%s, caché incremental)...", ticker_symbol, period)
 
     try:
-        ticker = yf.Ticker(ticker_symbol)
-        df = ticker.history(period=period)
+        df = get_cached_ohlcv(ticker_symbol, fallback_period=period)
     except Exception as e:
-        logger.error("Error al descargar datos de Yahoo Finance: %s", e)
+        logger.error("Error al obtener datos de %s: %s", ticker_symbol, e)
         raise
 
     if df.empty:
@@ -227,11 +226,17 @@ def generate_signal():
     return signal, prob_up, current_price
 
 
-def check_urgent_threshold() -> tuple[bool, float, str]:
+def check_urgent_threshold() -> tuple[bool, float, str, float]:
     """
     Ejecuta la predicción del ensemble y comprueba si se superan los umbrales urgentes.
     No envía Telegram — el llamador decide si enviar según lógica de deduplicación.
-    Retorna (triggered, prob_up, signal_str).
+
+    Returns:
+        (triggered, prob_up, signal, current_price)
+        triggered: True si el umbral urgente fue superado.
+        prob_up:   probabilidad de subida [0, 1].
+        signal:    "COMPRA_FUERTE", "VENDE_FUERTE" o "ESPERA".
+        current_price: precio de cierre más reciente.
     """
     ticker_symbol  = get("data", "ticker")
     urgent_high    = get("scheduler", "urgent_high")  or 0.75
@@ -247,7 +252,7 @@ def check_urgent_threshold() -> tuple[bool, float, str]:
         model_long = get_latest_transformer_ensemble(ticker_symbol)
     except Exception as e:
         logger.error("check_urgent: no se pudo cargar ensemble Transformer: %s", e)
-        return False, 0.5, "ESPERA"
+        return False, 0.5, "ESPERA", current_price
 
     try:
         from src.models.xgboost_model import load_xgboost
@@ -264,7 +269,7 @@ def check_urgent_threshold() -> tuple[bool, float, str]:
         unc_threshold = get("signals", "uncertainty_threshold") or 0.12
         if float(unc_arr[0]) > unc_threshold:
             logger.info("check_urgent suprimido por alta incertidumbre (σ=%.3f)", float(unc_arr[0]))
-            return False, float(prob_up), "ESPERA"
+            return False, float(prob_up), "ESPERA", current_price
 
     logger.info("check_urgent: ticker=%s prob_up=%.1f%% precio=%.2f", ticker_symbol, prob_up * 100, current_price)
 

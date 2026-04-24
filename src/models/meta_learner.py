@@ -53,6 +53,7 @@ _REGIME_IDX = {
 # ── Versionado ────────────────────────────────────────────────────────────────
 
 def _meta_filename(ticker: str) -> str:
+    """Genera la ruta de destino para un nuevo meta-learner con timestamp."""
     ts = datetime.now().strftime("%Y%m%d_%H%M")
     return os.path.join(MODELS_DIR, f"{ticker.upper()}_meta_{ts}.pkl")
 
