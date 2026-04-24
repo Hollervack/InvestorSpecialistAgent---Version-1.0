@@ -876,17 +876,19 @@ def cmd_schedule(args: argparse.Namespace) -> None:
 
     - Señal principal: a la hora configurada en scheduler.run_time (default 15:00 Madrid).
     - Check urgente: cada 30 min en horario de mercado (9:30–16:00 ET).
-    - Check de reentrenamiento: lunes a las 16:00 si hit_rate < 55%.
+    - Check de reentrenamiento: configurable vía scheduler.retrain_day/retrain_time (default sábado 08:00).
     """
     import schedule
     import time
     from datetime import datetime
     from zoneinfo import ZoneInfo
 
-    ticker     = _resolve_ticker(args.ticker)
-    run_time   = get("scheduler", "run_time")
-    check_min  = get("scheduler", "check_interval_min") or 30
-    cooldown_h = get("scheduler", "urgent_cooldown_hours") or 2
+    ticker        = _resolve_ticker(args.ticker)
+    run_time      = get("scheduler", "run_time")
+    check_min     = get("scheduler", "check_interval_min") or 30
+    cooldown_h    = get("scheduler", "urgent_cooldown_hours") or 2
+    retrain_day   = (get("scheduler", "retrain_day")  or "saturday").lower()
+    retrain_time  = get("scheduler", "retrain_time")  or "08:00"
 
     run_times = [run_time] if isinstance(run_time, str) else list(run_time)
 
@@ -1011,8 +1013,8 @@ def cmd_schedule(args: argparse.Namespace) -> None:
     schedule.every(check_min).minutes.do(_urgent_check)
     logger.info("Check urgente programado cada %d min durante horario de mercado", check_min)
 
-    schedule.every().monday.at("16:00").do(_retrain_check)
-    logger.info("Check de reentrenamiento automático: cada lunes a las 16:00")
+    getattr(schedule.every(), retrain_day).at(retrain_time).do(_retrain_check)
+    logger.info("Check de reentrenamiento automático: cada %s a las %s", retrain_day, retrain_time)
 
     while True:
         schedule.run_pending()

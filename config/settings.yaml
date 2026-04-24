@@ -95,6 +95,8 @@ scheduler:
   urgent_high: 0.75
   urgent_low: 0.25
   urgent_cooldown_hours: 2
+  retrain_day: saturday   # día de la semana para el check de reentrenamiento
+  retrain_time: '08:00'   # hora Madrid — entrena durante el fin de semana sin interferir con mercado
 sentiment:
   enabled: true
   history_cutoff_days: 30
