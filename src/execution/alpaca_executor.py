@@ -58,10 +58,10 @@ class AlpacaExecutor:
     """
     Cliente de ejecución Alpaca (paper o live).
 
-    Límite diario de venta: la suma de todas las ventas ejecutadas en un día
-    natural no puede superar max_daily_sell_pct (default 50%) de la posición.
-    Esto aplica tanto a la señal de las 15:00 como a los checks urgentes.
-    El presupuesto se reinicia automáticamente cada día.
+    Política de venta: máximo una orden de venta por día natural, al 100% de
+    lo que indique la señal (VENDE=50%, VENDE_FUERTE=100%). Si ya se ejecutó
+    una venta ese día, las siguientes señales de venta se ignoran.
+    El flag se reinicia automáticamente cada madrugada.
     """
 
     def __init__(
@@ -98,8 +98,8 @@ class AlpacaExecutor:
         self._client = TradingClient(api_key, secret_key, paper=paper)
         self.paper   = paper
 
-        # Presupuesto diario de venta — se reinicia cada día natural
-        self._daily_sold_frac:  float        = 0.0
+        # Una sola venta permitida por día natural — se reinicia cada madrugada
+        self._sold_today:       bool         = False
         self._daily_reset_date: _date | None = None
 
         logger.info("AlpacaExecutor listo [%s]", "PAPER" if paper else "LIVE")
@@ -236,25 +236,22 @@ class AlpacaExecutor:
 
     def _consume_sell_budget(self, requested_frac: float) -> float:
         """
-        Aplica el límite diario de venta y devuelve la fracción real permitida.
+        Permite como máximo una venta por día natural.
 
-        Reinicia el presupuesto al inicio de cada día natural. Si ya se ha
-        alcanzado el límite, devuelve 0.0. Si queda presupuesto parcial,
-        devuelve la fracción consumible (puede ser menor que requested_frac).
+        Si aún no se ha vendido hoy, devuelve requested_frac intacto y marca
+        el día como vendido. Si ya se vendió algo hoy, devuelve 0.0.
+        El flag se reinicia automáticamente cada día natural.
         """
         today = _date.today()
         if self._daily_reset_date != today:
-            self._daily_sold_frac  = 0.0
+            self._sold_today       = False
             self._daily_reset_date = today
 
-        max_daily = get("alpaca", "max_daily_sell_pct") or 0.50
-        remaining = max_daily - self._daily_sold_frac
-        if remaining <= 0:
+        if self._sold_today:
             return 0.0
 
-        actual = min(requested_frac, remaining)
-        self._daily_sold_frac += actual
-        return actual
+        self._sold_today = True
+        return requested_frac
 
     def _sell(self, ticker, signal, position, buying_power, dry_run) -> OrderResult:
         """
@@ -268,9 +265,7 @@ class AlpacaExecutor:
 
         frac = self._consume_sell_budget(_SELL_FRACTION[signal])
         if frac == 0:
-            max_daily = get("alpaca", "max_daily_sell_pct") or 0.50
-            msg = (f"SELL omitido: límite diario de venta alcanzado "
-                   f"(ya vendido {self._daily_sold_frac:.0%} / máx {max_daily:.0%} hoy)")
+            msg = f"SELL omitido: ya se ejecutó una venta hoy en {ticker} — máximo una por día"
             logger.info(msg)
             return OrderResult(ticker, "SKIP", 0, 0, "", "skipped", dry_run, msg)
 
