@@ -273,7 +273,7 @@ def check_urgent_threshold() -> tuple[bool, float, str]:
     elif prob_up <= urgent_low:
         signal = "VENDE_FUERTE"
     else:
-        return False, prob_up, "ESPERA"
+        return False, prob_up, "ESPERA", current_price
 
     filled  = round(prob_up * 10)
     bar     = "█" * filled + "░" * (10 - filled)
@@ -288,7 +288,7 @@ def check_urgent_threshold() -> tuple[bool, float, str]:
         f"📝 Umbral urgente {direction} superado ({prob_up:.0%})"
     )
     send_telegram_message(message)
-    return True, prob_up, signal
+    return True, prob_up, signal, current_price
 
 
 if __name__ == "__main__":
