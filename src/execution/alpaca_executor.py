@@ -11,6 +11,7 @@ Instalación:
 """
 import os
 from dataclasses import dataclass
+from datetime import date as _date
 from typing import Optional
 
 from src.utils.config import get
@@ -56,7 +57,11 @@ class CredentialsError(ValueError):
 class AlpacaExecutor:
     """
     Cliente de ejecución Alpaca (paper o live).
-    Solo se instancia al usar el comando paper-trade — no afecta al scheduler.
+
+    Límite diario de venta: la suma de todas las ventas ejecutadas en un día
+    natural no puede superar max_daily_sell_pct (default 50%) de la posición.
+    Esto aplica tanto a la señal de las 15:00 como a los checks urgentes.
+    El presupuesto se reinicia automáticamente cada día.
     """
 
     def __init__(
@@ -92,6 +97,11 @@ class AlpacaExecutor:
 
         self._client = TradingClient(api_key, secret_key, paper=paper)
         self.paper   = paper
+
+        # Presupuesto diario de venta — se reinicia cada día natural
+        self._daily_sold_frac:  float        = 0.0
+        self._daily_reset_date: _date | None = None
+
         logger.info("AlpacaExecutor listo [%s]", "PAPER" if paper else "LIVE")
 
     # ── Account ────────────────────────────────────────────────────────────────
@@ -224,20 +234,52 @@ class AlpacaExecutor:
         logger.info("Orden colocada: %s", msg)
         return OrderResult(ticker, "BUY", 0, notional, str(order.id), str(order.status), False, msg)
 
+    def _consume_sell_budget(self, requested_frac: float) -> float:
+        """
+        Aplica el límite diario de venta y devuelve la fracción real permitida.
+
+        Reinicia el presupuesto al inicio de cada día natural. Si ya se ha
+        alcanzado el límite, devuelve 0.0. Si queda presupuesto parcial,
+        devuelve la fracción consumible (puede ser menor que requested_frac).
+        """
+        today = _date.today()
+        if self._daily_reset_date != today:
+            self._daily_sold_frac  = 0.0
+            self._daily_reset_date = today
+
+        max_daily = get("alpaca", "max_daily_sell_pct") or 0.50
+        remaining = max_daily - self._daily_sold_frac
+        if remaining <= 0:
+            return 0.0
+
+        actual = min(requested_frac, remaining)
+        self._daily_sold_frac += actual
+        return actual
+
     def _sell(self, ticker, signal, position, buying_power, dry_run) -> OrderResult:
-        """Cierra parcial (VENDE 50%) o totalmente (VENDE_FUERTE 100%) la posición abierta."""
+        """
+        Cierra parcial (VENDE 50%) o totalmente (VENDE_FUERTE 100%) la posición abierta,
+        respetando el límite diario de venta configurado en max_daily_sell_pct.
+        """
         if not position:
             msg = f"SELL omitido: no hay posición abierta en {ticker}"
             logger.info(msg)
             return OrderResult(ticker, "SKIP", 0, 0, "", "skipped", dry_run, msg)
 
-        frac      = _SELL_FRACTION[signal]
+        frac = self._consume_sell_budget(_SELL_FRACTION[signal])
+        if frac == 0:
+            max_daily = get("alpaca", "max_daily_sell_pct") or 0.50
+            msg = (f"SELL omitido: límite diario de venta alcanzado "
+                   f"(ya vendido {self._daily_sold_frac:.0%} / máx {max_daily:.0%} hoy)")
+            logger.info(msg)
+            return OrderResult(ticker, "SKIP", 0, 0, "", "skipped", dry_run, msg)
+
         total_qty = position["qty"]
         sell_qty  = round(total_qty * frac, 6)
         sell_val  = position["market_value"] * frac
         pl        = position["unrealized_pl"]
         plpc      = position["unrealized_plpc"] * 100
-        label     = "TOTAL" if frac == 1.0 else f"{frac:.0%}"
+        label     = "TOTAL" if frac >= 1.0 else f"{frac:.0%}"
 
         if dry_run:
             msg = (f"[DRY-RUN] SELL {sell_qty} {ticker} [{label}] "
