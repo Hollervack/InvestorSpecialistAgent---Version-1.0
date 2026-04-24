@@ -118,7 +118,7 @@ alpaca:
   base_url: "https://paper-api.alpaca.markets"
   position_size_pct: 0.20   # fracción del equity por operación base (20%)
   max_position_pct: 0.50    # máximo 50% del equity en una sola posición
-  max_daily_sell_pct: 0.50  # máximo % de la posición que se puede vender en un día natural (todas las señales sumadas)
+  # política de venta: máximo una orden por día natural (ver AlpacaExecutor._consume_sell_budget)
 rl:
   enabled: true
   # Arquitectura Actor-Critic LSTM
