@@ -46,6 +46,7 @@ def _wilder_ema(series: pd.Series, period: int) -> pd.Series:
 
 
 def _true_range(df: pd.DataFrame) -> pd.Series:
+    """Calcula el True Range (componente del ATR): max(H-L, |H-Cp|, |L-Cp|)."""
     prev_close = df["Close"].shift(1)
     return pd.concat(
         [

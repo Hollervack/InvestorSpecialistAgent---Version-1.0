@@ -140,6 +140,7 @@ def _apply_signal_rules(
 
 
 def _max_drawdown(returns_pct: list[float]) -> float:
+    """Calcula el máximo drawdown (%) de una lista de retornos porcentuales por operación."""
     equity = np.cumprod(1 + np.array(returns_pct) / 100)
     peak   = np.maximum.accumulate(equity)
     dd     = (equity - peak) / peak
@@ -147,6 +148,7 @@ def _max_drawdown(returns_pct: list[float]) -> float:
 
 
 def _sharpe(returns_pct: list[float], periods_per_year: int = 252) -> float:
+    """Calcula el Sharpe ratio anualizado sobre retornos porcentuales por operación."""
     r = np.array(returns_pct)
     if len(r) < 2 or r.std() == 0:
         return 0.0
@@ -162,7 +164,7 @@ def run_backtest(
     """
     Ejecuta el backtest con el ensemble real y devuelve un resumen de métricas.
 
-    Usa los modelos entrenados (LSTM-largo + XGBoost + LSTM-corto opcional).
+    Usa los modelos entrenados (Transformer-largo + XGBoost + Transformer-corto opcional + RL).
     Si no hay modelos disponibles, cae en RSI+Bollinger con aviso.
 
     NOTA: los modelos fueron entrenados sobre parte de este histórico → look-ahead
@@ -359,6 +361,7 @@ def run_backtest(
 
 
 def _log_summary(s: dict) -> None:
+    """Vuelca en el log el resumen completo del backtest (hit rate, retornos, Sharpe)."""
     bd = s["signals_breakdown"]
     logger.info(
         "Backtest completado | %s | %s | modo=%s\n"

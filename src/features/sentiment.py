@@ -66,6 +66,7 @@ _finbert_pipe = None
 # ── FinBERT / fallback ─────────────────────────────────────────────────────────
 
 def _load_finbert():
+    """Carga el pipeline FinBERT (ProsusAI/finbert) en CPU, o None si transformers no está instalado."""
     global _finbert_pipe
     if _finbert_pipe is not None:
         return _finbert_pipe

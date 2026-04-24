@@ -64,6 +64,7 @@ def fit_calibrator(
 
 
 def get_latest_calibrator_path(ticker: str) -> str:
+    """Devuelve la ruta del calibrador Platt Scaling más reciente; lanza FileNotFoundError si no existe."""
     ticker    = ticker.upper()
     pattern   = os.path.join(MODELS_DIR, f"{ticker}_calibrator_*.pkl")
     candidates = sorted(glob.glob(pattern))
@@ -76,6 +77,7 @@ def get_latest_calibrator_path(ticker: str) -> str:
 
 
 def load_calibrator(ticker: str):
+    """Carga y devuelve el calibrador Platt Scaling más reciente para el ticker."""
     path = get_latest_calibrator_path(ticker)
     logger.info("Cargando calibrador desde %s", path)
     return joblib.load(path)

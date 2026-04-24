@@ -215,6 +215,7 @@ __marimo__/
 # Datos descargados y generados
 data/raw/
 data/processed/
+data/cache/
 data/*.csv
 data/kaggle_extracted/
 

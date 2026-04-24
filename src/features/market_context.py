@@ -73,20 +73,17 @@ def add_market_context(df: pd.DataFrame) -> pd.DataFrame:
     if df.index.tz is not None:
         df.index = df.index.tz_localize(None)
 
-    start = df.index.min() - pd.Timedelta(days=10)
-    end   = df.index.max() + pd.Timedelta(days=1)
-
     try:
-        import yfinance as yf
+        from src.data.cache_manager import get_cached_ohlcv
 
         logger.debug(
-            "Descargando SPX, VIX y TNX (%s → %s)...",
+            "Cargando SPX, VIX y TNX (caché incremental, rango df: %s → %s)...",
             df.index.min().date(), df.index.max().date(),
         )
 
-        spx_raw = yf.Ticker("^GSPC").history(start=start, end=end)["Close"]
-        vix_raw = yf.Ticker("^VIX").history(start=start, end=end)["Close"]
-        tnx_raw = yf.Ticker("^TNX").history(start=start, end=end)["Close"]
+        spx_raw = get_cached_ohlcv("^GSPC")["Close"]
+        vix_raw = get_cached_ohlcv("^VIX")["Close"]
+        tnx_raw = get_cached_ohlcv("^TNX")["Close"]
 
         spx = _strip_tz(spx_raw).reindex(df.index).ffill()
         vix = _strip_tz(vix_raw).reindex(df.index).ffill()

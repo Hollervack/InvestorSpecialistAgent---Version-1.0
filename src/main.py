@@ -2,19 +2,32 @@
 Punto de entrada principal del InvestorSpecialistAgent.
 
 Modos de ejecución:
-  train     — descarga datos, calcula indicadores y entrena el modelo LSTM
-  signal    — genera la señal del día para un ticker y la envía por Telegram
-  backtest  — ejecuta el backtest sobre datos históricos
-  history   — muestra las últimas señales guardadas en la base de datos
-  schedule  — ejecuta el modo 'signal' de forma automática cada día a la hora
-               configurada en settings.yaml
+  train                    — descarga datos, calcula indicadores y entrena el ensemble
+                             (Transformer-largo + XGBoost + Transformer-corto + calibrador + meta-learner)
+  train-rl                 — entrena el agente PPO (Deep RL, Fase F)
+  signal                   — genera la señal del día para un ticker y la envía por Telegram
+  schedule                 — ejecuta señales diarias automáticas con ejecución Alpaca opcional
+  paper-trade              — ejecuta una señal puntual contra Alpaca paper trading
+  backtest                 — ejecuta el backtest con el ensemble sobre datos históricos
+  simulate                 — simulación de portfolio con capital inicial y comisiones
+  walkforward              — validación walk-forward del ensemble (sin look-ahead bias)
+  performance              — muestra el hit rate y retornos de las señales en producción
+  history                  — muestra las últimas N señales guardadas en la base de datos
+  tune                     — búsqueda bayesiana de hiperparámetros con Optuna
+  shap                     — análisis de importancia de features con SHAP sobre XGBoost
+  build-sentiment          — construye la caché de scores de sentimiento (FinBERT)
+  download-sentiment-data  — descarga noticias históricas para el pipeline de sentimiento
 
 Ejemplos:
   python -m src.main train --ticker GOOGL
-  python -m src.main signal --ticker AAPL
-  python -m src.main backtest --ticker MSFT --start 2023-01-01
-  python -m src.main history --ticker GOOGL --limit 10
+  python -m src.main train-rl --ticker GOOGL
+  python -m src.main signal --ticker GOOGL
   python -m src.main schedule --ticker GOOGL
+  python -m src.main backtest --ticker GOOGL --start 2023-01-01
+  python -m src.main simulate --ticker GOOGL --capital 10000
+  python -m src.main performance --ticker GOOGL
+  python -m src.main history --ticker GOOGL --limit 20
+  python -m src.main tune --ticker GOOGL --trials 50
 """
 import os
 # PyTorch MPS y XGBoost comparten OpenMP en macOS Apple Silicon.
@@ -233,6 +246,7 @@ def cmd_train(args: argparse.Namespace) -> None:
 
 
 def cmd_signal(args: argparse.Namespace) -> None:
+    """Genera una señal para el ticker, evalúa señales pendientes y persiste el resultado en DB."""
     ticker = _resolve_ticker(args.ticker)
     _resolve_paths(ticker)
 
@@ -266,6 +280,7 @@ def cmd_signal(args: argparse.Namespace) -> None:
 
 
 def cmd_backtest(args: argparse.Namespace) -> None:
+    """Ejecuta el backtest con el ensemble entrenado y muestra resumen de métricas."""
     ticker = _resolve_ticker(args.ticker)
     logger.info("=== MODO BACKTEST | ticker=%s ===", ticker)
 
@@ -347,6 +362,7 @@ def cmd_train_rl(args: argparse.Namespace) -> None:
 
 
 def cmd_simulate(args: argparse.Namespace) -> None:
+    """Simulación de portfolio con capital inicial, comisiones y log detallado de operaciones."""
     ticker = _resolve_ticker(args.ticker)
     logger.info("=== MODO SIMULATE | ticker=%s | capital=$%.0f ===", ticker, args.capital)
 
@@ -395,6 +411,7 @@ def cmd_simulate(args: argparse.Namespace) -> None:
 
 
 def cmd_history(args: argparse.Namespace) -> None:
+    """Muestra las últimas N señales registradas en la base de datos."""
     ticker = _resolve_ticker(args.ticker) if args.ticker else None
     logger.info("=== MODO HISTORY | ticker=%s | limit=%d ===", ticker or "ALL", args.limit)
 
@@ -419,7 +436,7 @@ def cmd_history(args: argparse.Namespace) -> None:
 
 
 def cmd_walkforward(args: argparse.Namespace) -> None:
-    """Walk-forward validation del modelo LSTM."""
+    """Walk-forward validation del ensemble Transformer + XGBoost."""
     import os
     ticker = _resolve_ticker(args.ticker)
     _resolve_paths(ticker)
@@ -854,6 +871,13 @@ def cmd_tune(args: argparse.Namespace) -> None:
 
 
 def cmd_schedule(args: argparse.Namespace) -> None:
+    """
+    Arranca el scheduler para señales diarias automáticas con ejecución Alpaca opcional.
+
+    - Señal principal: a la hora configurada en scheduler.run_time (default 15:00 Madrid).
+    - Check urgente: cada 30 min en horario de mercado (9:30–16:00 ET).
+    - Check de reentrenamiento: lunes a las 16:00 si hit_rate < 55%.
+    """
     import schedule
     import time
     from datetime import datetime
@@ -998,6 +1022,7 @@ def cmd_schedule(args: argparse.Namespace) -> None:
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
 def build_parser() -> argparse.ArgumentParser:
+    """Construye el parser de argumentos de la CLI con todos los subcomandos disponibles."""
     parser = argparse.ArgumentParser(
         prog="investor-agent",
         description="InvestorSpecialistAgent — señales de inversión basadas en LSTM + indicadores técnicos",
@@ -1135,6 +1160,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    """Punto de entrada de la CLI — parsea argumentos y despacha al subcomando correspondiente."""
     parser = build_parser()
     args   = parser.parse_args()
 
