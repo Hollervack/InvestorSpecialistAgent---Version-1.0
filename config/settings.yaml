@@ -111,6 +111,28 @@ logging:
   file: logs/agent.log
   format: '%(asctime)s [%(levelname)s] %(name)s: %(message)s'
   date_format: '%Y-%m-%d %H:%M:%S'
+competitors:
+  GOOGL: META
+  AAPL: MSFT
+  MSFT: GOOGL
+  NVDA: AMD
+  AMZN: META
+  AVGO: MRVL
+
+# Overrides por ticker — sobreescriben las secciones globales correspondientes.
+# Útil para activos con perfil de volatilidad distinto (ej. NVDA ~70% anual vs ~30% GOOGL).
+per_ticker:
+  NVDA:
+    model:
+      window: 30
+      target_horizon: 1
+    signals:
+      lstm_threshold: 0.65
+      rsi_overbought: 75
+      rsi_oversold: 25
+    rl:
+      n_epochs: 1500
+
 alpaca:
   api_key: ""        # override con ALPACA_API_KEY en .env o variables de entorno
   secret_key: ""     # override con ALPACA_SECRET_KEY en .env o variables de entorno

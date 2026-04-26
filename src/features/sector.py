@@ -8,25 +8,32 @@ captura si la acción supera o pierde vs el mercado tecnológico amplio.
 Features añadidas:
   qqq_ret_1d    — retorno diario de QQQ (NASDAQ-100 ETF)
   ticker_vs_qqq — ticker 1d return − QQQ 1d return (alpha vs NASDAQ)
-  meta_ret_1d   — retorno diario de META (competidor directo)
+  meta_ret_1d   — retorno diario del competidor directo (configurable por ticker
+                  en competitors: de settings.yaml; default META)
 
 Lógica de señal implícita:
-  ticker_vs_qqq < 0  → acción pierde fuerza relativa vs NASDAQ
-  meta_ret_1d > 0 y ticker_ret < 0 → debilidad idiosincrática
+  ticker_vs_qqq < 0                       → acción pierde fuerza relativa vs NASDAQ
+  meta_ret_1d > 0 y ticker_ret < 0        → debilidad idiosincrática
 """
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
+from src.utils.config import get
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-SECTOR_ETF   = "QQQ"   # NASDAQ-100 ETF — datos desde 1999 (sustituye a XLC 2018)
-COMPETITOR   = "META"  # Competidor directo en digital ads + RRSS
+SECTOR_ETF = "QQQ"  # NASDAQ-100 ETF — datos desde 1999 (sustituye a XLC 2018)
 
 SECTOR_COLUMNS = ["qqq_ret_1d", "ticker_vs_qqq", "meta_ret_1d"]
+
+
+def _get_competitor(ticker: str) -> str:
+    """Devuelve el ticker del competidor directo según el mapa en settings.yaml."""
+    competitors = get("competitors") or {}
+    return competitors.get(ticker.upper(), "META")
 
 
 def _strip_tz(series: pd.Series) -> pd.Series:
@@ -35,16 +42,25 @@ def _strip_tz(series: pd.Series) -> pd.Series:
     return series
 
 
-def add_sector_features(df: pd.DataFrame) -> pd.DataFrame:
+def add_sector_features(df: pd.DataFrame, ticker: str | None = None) -> pd.DataFrame:
     """
-    Descarga QQQ y META y añade features de fuerza relativa vs NASDAQ.
+    Descarga QQQ y el competidor del ticker y añade features de fuerza relativa vs NASDAQ.
+
+    El competidor se resuelve en este orden:
+      1. Argumento `ticker` explícito.
+      2. `get("data", "ticker")` del config (siempre actualizado antes de llamar aquí).
+      3. Fallback a META.
 
     Args:
-        df: DataFrame con DatetimeIndex y columna 'Close' (precio del ticker).
+        df:     DataFrame con DatetimeIndex y columna 'Close'.
+        ticker: Símbolo del activo principal (opcional; se lee del config si no se pasa).
 
     Returns:
         DataFrame con columnas de SECTOR_COLUMNS añadidas.
     """
+    resolved_ticker = (ticker or get("data", "ticker") or "GOOGL").upper()
+    competitor      = _get_competitor(resolved_ticker)
+
     for col in SECTOR_COLUMNS:
         df[col] = np.nan
 
@@ -59,29 +75,29 @@ def add_sector_features(df: pd.DataFrame) -> pd.DataFrame:
         from src.data.cache_manager import get_cached_ohlcv
 
         logger.debug(
-            "Cargando %s y %s (caché incremental, rango df: %s → %s)...",
-            SECTOR_ETF, COMPETITOR,
+            "Cargando %s y %s (competidor de %s, rango df: %s → %s)...",
+            SECTOR_ETF, competitor, resolved_ticker,
             df.index.min().date(), df.index.max().date(),
         )
 
-        qqq_raw  = get_cached_ohlcv(SECTOR_ETF)["Close"]
-        meta_raw = get_cached_ohlcv(COMPETITOR)["Close"]
+        qqq_raw        = get_cached_ohlcv(SECTOR_ETF)["Close"]
+        competitor_raw = get_cached_ohlcv(competitor)["Close"]
 
-        qqq  = _strip_tz(qqq_raw).reindex(df.index).ffill()
-        meta = _strip_tz(meta_raw).reindex(df.index).ffill()
+        qqq        = _strip_tz(qqq_raw).reindex(df.index).ffill()
+        competitor_close = _strip_tz(competitor_raw).reindex(df.index).ffill()
 
         # QQQ daily return y alpha del ticker vs NASDAQ
-        qqq_ret               = qqq.pct_change(1)
-        df["qqq_ret_1d"]      = qqq_ret
-        df["ticker_vs_qqq"]   = df["Close"].pct_change(1) - qqq_ret
+        qqq_ret             = qqq.pct_change(1)
+        df["qqq_ret_1d"]    = qqq_ret
+        df["ticker_vs_qqq"] = df["Close"].pct_change(1) - qqq_ret
 
-        # META daily return
-        df["meta_ret_1d"]     = meta.pct_change(1)
+        # Competitor daily return (columna siempre llamada meta_ret_1d por compatibilidad con modelos)
+        df["meta_ret_1d"] = competitor_close.pct_change(1)
 
         nan_count = df[SECTOR_COLUMNS].isna().any(axis=1).sum()
         logger.debug(
-            "Features sectoriales añadidas | filas=%d | NaN=%d",
-            len(df), nan_count,
+            "Features sectoriales añadidas | ticker=%s | competidor=%s | filas=%d | NaN=%d",
+            resolved_ticker, competitor, len(df), nan_count,
         )
 
     except Exception as exc:
