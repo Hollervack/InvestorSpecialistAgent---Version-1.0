@@ -282,6 +282,8 @@ def cmd_signal(args: argparse.Namespace) -> None:
 def cmd_backtest(args: argparse.Namespace) -> None:
     """Ejecuta el backtest con el ensemble entrenado y muestra resumen de métricas."""
     ticker = _resolve_ticker(args.ticker)
+    from src.utils import config as cfg_module
+    cfg_module.load_config()["data"]["ticker"] = ticker
     logger.info("=== MODO BACKTEST | ticker=%s ===", ticker)
 
     from src.backtesting.backtest import run_backtest
@@ -364,6 +366,8 @@ def cmd_train_rl(args: argparse.Namespace) -> None:
 def cmd_simulate(args: argparse.Namespace) -> None:
     """Simulación de portfolio con capital inicial, comisiones y log detallado de operaciones."""
     ticker = _resolve_ticker(args.ticker)
+    from src.utils import config as cfg_module
+    cfg_module.load_config()["data"]["ticker"] = ticker
     logger.info("=== MODO SIMULATE | ticker=%s | capital=$%.0f ===", ticker, args.capital)
 
     from src.backtesting.simulate import run_simulate
