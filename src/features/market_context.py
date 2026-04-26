@@ -76,14 +76,15 @@ def add_market_context(df: pd.DataFrame) -> pd.DataFrame:
     try:
         from src.data.cache_manager import get_cached_ohlcv
 
+        start_str = df.index.min().strftime("%Y-%m-%d")
         logger.debug(
             "Cargando SPX, VIX y TNX (caché incremental, rango df: %s → %s)...",
             df.index.min().date(), df.index.max().date(),
         )
 
-        spx_raw = get_cached_ohlcv("^GSPC")["Close"]
-        vix_raw = get_cached_ohlcv("^VIX")["Close"]
-        tnx_raw = get_cached_ohlcv("^TNX")["Close"]
+        spx_raw = get_cached_ohlcv("^GSPC", start_date=start_str)["Close"]
+        vix_raw = get_cached_ohlcv("^VIX",  start_date=start_str)["Close"]
+        tnx_raw = get_cached_ohlcv("^TNX",  start_date=start_str)["Close"]
 
         spx = _strip_tz(spx_raw).reindex(df.index).ffill()
         vix = _strip_tz(vix_raw).reindex(df.index).ffill()
@@ -94,12 +95,12 @@ def add_market_context(df: pd.DataFrame) -> pd.DataFrame:
             return df
 
         # ── S&P 500 ───────────────────────────────────────────────────────
-        df["spx_ret_1d"] = spx.pct_change(1)
-        df["spx_ret_5d"] = spx.pct_change(5)
+        df["spx_ret_1d"] = spx.pct_change(1, fill_method=None)
+        df["spx_ret_5d"] = spx.pct_change(5, fill_method=None)
 
         # ── VIX ───────────────────────────────────────────────────────────
         df["vix"]        = vix
-        df["vix_ret_1d"] = vix.pct_change(1)
+        df["vix_ret_1d"] = vix.pct_change(1, fill_method=None)
 
         # ── Fuerza relativa GOOGL vs SPX ──────────────────────────────────
         df["googl_vs_spx"] = df["Close"].pct_change(1) - df["spx_ret_1d"]

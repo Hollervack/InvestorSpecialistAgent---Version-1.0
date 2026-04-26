@@ -74,25 +74,26 @@ def add_sector_features(df: pd.DataFrame, ticker: str | None = None) -> pd.DataF
     try:
         from src.data.cache_manager import get_cached_ohlcv
 
+        start_str = df.index.min().strftime("%Y-%m-%d")
         logger.debug(
             "Cargando %s y %s (competidor de %s, rango df: %s → %s)...",
             SECTOR_ETF, competitor, resolved_ticker,
             df.index.min().date(), df.index.max().date(),
         )
 
-        qqq_raw        = get_cached_ohlcv(SECTOR_ETF)["Close"]
-        competitor_raw = get_cached_ohlcv(competitor)["Close"]
+        qqq_raw        = get_cached_ohlcv(SECTOR_ETF, start_date=start_str)["Close"]
+        competitor_raw = get_cached_ohlcv(competitor,  start_date=start_str)["Close"]
 
-        qqq        = _strip_tz(qqq_raw).reindex(df.index).ffill()
+        qqq              = _strip_tz(qqq_raw).reindex(df.index).ffill()
         competitor_close = _strip_tz(competitor_raw).reindex(df.index).ffill()
 
         # QQQ daily return y alpha del ticker vs NASDAQ
-        qqq_ret             = qqq.pct_change(1)
+        qqq_ret             = qqq.pct_change(1, fill_method=None)
         df["qqq_ret_1d"]    = qqq_ret
-        df["ticker_vs_qqq"] = df["Close"].pct_change(1) - qqq_ret
+        df["ticker_vs_qqq"] = df["Close"].pct_change(1, fill_method=None) - qqq_ret
 
         # Competitor daily return (columna siempre llamada meta_ret_1d por compatibilidad con modelos)
-        df["meta_ret_1d"] = competitor_close.pct_change(1)
+        df["meta_ret_1d"] = competitor_close.pct_change(1, fill_method=None)
 
         nan_count = df[SECTOR_COLUMNS].isna().any(axis=1).sum()
         logger.debug(

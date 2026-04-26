@@ -96,6 +96,11 @@ def train_rl_agent(
     """
     import yfinance as yf
     from src.features.indicators import calculate_all_indicators
+    from src.utils import config as cfg_module
+
+    # Actualizar config ticker para que indicadores (sector, sentiment, earnings)
+    # usen el activo correcto en vez del default GOOGL
+    cfg_module.load_config()["data"]["ticker"] = ticker
 
     features_list = get("model", "features")
     window        = get("model", "window")
@@ -288,7 +293,10 @@ def evaluate_rl_agent(
     """
     import yfinance as yf
     from src.features.indicators import calculate_all_indicators
+    from src.utils import config as cfg_module
     from sklearn.preprocessing import MinMaxScaler
+
+    cfg_module.load_config()["data"]["ticker"] = ticker
 
     cfg           = get_rl_config()
     features_list = get("model", "features")
