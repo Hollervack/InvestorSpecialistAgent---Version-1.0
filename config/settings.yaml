@@ -192,7 +192,7 @@ portfolio_rl:
   hidden_size: 256
   lstm_layers: 2
   episode_len: 252
-  n_epochs: 500
+  n_epochs: 2000
   learning_rate: 0.0003
   clip_eps: 0.2
   value_coef: 0.5
