@@ -363,6 +363,50 @@ def cmd_train_rl(args: argparse.Namespace) -> None:
     )
 
 
+def cmd_train_portfolio_rl(args: argparse.Namespace) -> None:
+    """Fase G1 — entrena el agente PPO de portfolio multi-activo."""
+    logger.info("=== MODO TRAIN-PORTFOLIO-RL ===")
+    from src.rl.portfolio_trainer import train_portfolio_agent, evaluate_portfolio_agent
+
+    agent, path = train_portfolio_agent(
+        n_epochs=args.epochs or None,
+        verbose=not args.quiet,
+    )
+    print(f"\n[G1] Modelo guardado: {path}")
+
+    if not args.no_eval:
+        print("[G1] Evaluando en periodo test (2022+)...")
+        evaluate_portfolio_agent(agent, verbose=True)
+
+    print(
+        "\n[G1] Siguiente paso:\n"
+        "  Ver señal de cartera del día:\n"
+        "    python -m src.main portfolio-signal\n"
+        "  Re-evaluar en test:\n"
+        "    python -m src.main portfolio-backtest\n"
+    )
+
+
+def cmd_portfolio_signal(args: argparse.Namespace) -> None:
+    """Genera los pesos de cartera del día con el agente Portfolio RL."""
+    logger.info("=== MODO PORTFOLIO-SIGNAL ===")
+    from src.agent.portfolio_signal_generator import generate_portfolio_weights
+    generate_portfolio_weights(verbose=True)
+
+
+def cmd_portfolio_backtest(args: argparse.Namespace) -> None:
+    """Evalúa el agente Portfolio RL en el periodo de test (2022+)."""
+    logger.info("=== MODO PORTFOLIO-BACKTEST ===")
+    from src.rl.portfolio_trainer import load_portfolio_agent, evaluate_portfolio_agent
+
+    agent = load_portfolio_agent()
+    if agent is None:
+        print("ERROR: no hay modelo Portfolio RL entrenado.")
+        print("Ejecuta primero: python -m src.main train-portfolio-rl")
+        return
+    evaluate_portfolio_agent(agent, verbose=True)
+
+
 def cmd_simulate(args: argparse.Namespace) -> None:
     """Simulación de portfolio con capital inicial, comisiones y log detallado de operaciones."""
     ticker = _resolve_ticker(args.ticker)
@@ -1149,6 +1193,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_rl.add_argument("--quiet",    action="store_true",
                       help="Suprimir progreso por pantalla")
 
+    # train-portfolio-rl  (G1)
+    p_prl = sub.add_parser(
+        "train-portfolio-rl",
+        help="Fase G1 — entrena el agente PPO de portfolio multi-activo (9 tickers)",
+    )
+    p_prl.add_argument("--epochs",  default=None, type=int,
+                       help="Épocas (default: portfolio_rl.n_epochs del config)")
+    p_prl.add_argument("--no-eval", action="store_true", dest="no_eval",
+                       help="Omitir evaluación en test set")
+    p_prl.add_argument("--quiet",   action="store_true",
+                       help="Suprimir progreso por pantalla")
+
+    # portfolio-signal  (G1)
+    sub.add_parser(
+        "portfolio-signal",
+        help="Genera los pesos de cartera del día con el agente Portfolio RL (G1)",
+    )
+
+    # portfolio-backtest  (G1)
+    sub.add_parser(
+        "portfolio-backtest",
+        help="Evalúa el agente Portfolio RL en el periodo test (2022+)",
+    )
+
     # simulate
     p_sim = sub.add_parser(
         "simulate",
@@ -1173,7 +1241,10 @@ def main() -> None:
     dispatch = {
         "train":                   cmd_train,
         "train-rl":                cmd_train_rl,
+        "train-portfolio-rl":      cmd_train_portfolio_rl,
         "signal":                  cmd_signal,
+        "portfolio-signal":        cmd_portfolio_signal,
+        "portfolio-backtest":      cmd_portfolio_backtest,
         "paper-trade":             cmd_paper_trade,
         "backtest":                cmd_backtest,
         "history":                 cmd_history,
