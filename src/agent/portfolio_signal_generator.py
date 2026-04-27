@@ -109,4 +109,28 @@ def generate_portfolio_weights(verbose: bool = True) -> dict[str, float]:
         print(f"  Total:  {total:.1%}")
         print(f"{'='*55}\n")
 
+    _send_telegram(result)
     return result
+
+
+def _send_telegram(weights: dict[str, float]) -> None:
+    """Envía los pesos de cartera del día por Telegram."""
+    try:
+        from src.notifications.telegram_notifier import send_telegram_message
+        from datetime import date
+
+        sorted_items = sorted(weights.items(), key=lambda x: -x[1])
+        lines = []
+        for ticker, w in sorted_items:
+            if w >= 0.005:  # omitir pesos < 0.5%
+                bar = "█" * max(1, int(w * 20))
+                lines.append(f"  <code>{ticker:<6} {w:5.1%}  {bar}</code>")
+
+        msg = (
+            f"📊 <b>PORTFOLIO G1 — {date.today()}</b>\n\n"
+            + "\n".join(lines)
+            + f"\n\n💵 <b>CASH: {weights.get('CASH', 0):.1%}</b>"
+        )
+        send_telegram_message(msg)
+    except Exception as exc:
+        logger.warning("No se pudo enviar portfolio signal a Telegram: %s", exc)
