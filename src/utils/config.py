@@ -27,11 +27,30 @@ def get(section: str, key: str = None):
     """
     Acceso rápido a valores de configuración.
 
+    Comprueba primero los overrides per_ticker para el ticker activo
+    (cfg["data"]["ticker"]) antes de caer al valor global. Así NVDA puede
+    tener window=30 mientras el resto usa window=40 sin cambiar ningún
+    otro módulo.
+
     Ejemplos:
         get("data", "ticker")    -> "GOOGL"
         get("signals")           -> {"lstm_threshold": 1.5, ...}
+        get("model", "window")   -> 30  (si ticker activo es NVDA)
     """
     cfg = load_config()
+
+    active_ticker = (cfg.get("data") or {}).get("ticker", "")
+    if active_ticker:
+        ticker_overrides = (cfg.get("per_ticker") or {}).get(active_ticker.upper(), {})
+        if section in ticker_overrides:
+            global_section = cfg.get(section, {}) or {}
+            merged = {**global_section, **ticker_overrides[section]}
+            if key is None:
+                return merged
+            val = merged.get(key)
+            if val is not None:
+                return val
+
     section_data = cfg.get(section, {})
     if key is None:
         return section_data
