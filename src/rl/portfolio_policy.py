@@ -123,11 +123,13 @@ class PortfolioActorCritic(nn.Module):
             nn.ReLU(),
         )
 
-        # ── Actor: concentraciones Dirichlet (n_tickers + 1 para cash) ────────
+        # ── Actor: concentraciones Dirichlet (n_tickers, sin cash) ───────────
+        # El agente decide CÓMO asignar entre tickers, no SI invertir.
+        # Market timing lo manejan los modelos individuales.
         self.actor = nn.Sequential(
             nn.Linear(cross_dim, 128),
             nn.Tanh(),
-            nn.Linear(128, n_tickers + 1),
+            nn.Linear(128, n_tickers),
         )
 
         # ── Crítico: V(s) ──────────────────────────────────────────────────────
@@ -208,7 +210,7 @@ class PortfolioActorCritic(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         state:   (batch, n_tickers, window, n_features)
-        actions: (batch, n_tickers + 1) — pesos tomados
+        actions: (batch, n_tickers) — pesos tomados (sin cash)
         Returns: log_probs (batch,), values (batch,), entropy (batch,)
         """
         h         = self._encode(state)

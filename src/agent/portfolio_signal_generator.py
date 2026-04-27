@@ -90,19 +90,17 @@ def generate_portfolio_weights(verbose: bool = True) -> dict[str, float]:
         weights_t, _ = agent.policy(state_t)
         weights_np  = weights_t.squeeze(0).cpu().numpy()
 
-    # Construir resultado
+    # Construir resultado (sin cash — siempre 100% invertido)
     result: dict[str, float] = {}
     for j, ticker in enumerate(tickers):
         result[ticker] = round(float(weights_np[j]), 4)
-    result["CASH"] = round(float(weights_np[n_tickers]), 4)
 
     if verbose:
         total = sum(result.values())
         print(f"\n{'='*55}")
-        print(f"  PORTFOLIO SIGNAL  |  {len(tickers)} tickers + CASH")
+        print(f"  PORTFOLIO SIGNAL  |  {len(tickers)} tickers")
         print(f"{'='*55}")
-        sorted_items = sorted(result.items(), key=lambda x: -x[1])
-        for ticker, w in sorted_items:
+        for ticker, w in sorted(result.items(), key=lambda x: -x[1]):
             bar = "█" * int(w * 40)
             print(f"  {ticker:<6}  {w:6.1%}  {bar}")
         print(f"{'─'*55}")
@@ -129,7 +127,6 @@ def _send_telegram(weights: dict[str, float]) -> None:
         msg = (
             f"📊 <b>PORTFOLIO G1 — {date.today()}</b>\n\n"
             + "\n".join(lines)
-            + f"\n\n💵 <b>CASH: {weights.get('CASH', 0):.1%}</b>"
         )
         send_telegram_message(msg)
     except Exception as exc:

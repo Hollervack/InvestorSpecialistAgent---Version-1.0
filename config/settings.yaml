@@ -203,7 +203,6 @@ portfolio_rl:
   lam: 0.95
   transaction_cost: 0.0025
   max_single_weight: 0.40
-  max_cash_weight: 0.25
   train_start: '2010-01-01'
   train_end: '2021-12-31'
   augmentation_noise: 0.003

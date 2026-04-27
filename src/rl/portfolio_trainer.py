@@ -63,11 +63,10 @@ def _get_portfolio_config() -> dict:
         "lam":               0.95,
         "transaction_cost":  0.0025,
         "max_single_weight": 0.40,
-        "max_cash_weight":   0.25,
         "train_start":       "2010-01-01",
         "train_end":         "2021-12-31",
         "augmentation_noise": 0.003,
-        "reward_mode":       "sortino",
+        "reward_mode":       "relative",
         "sortino_lambda":    2.0,
     }
     try:
@@ -202,7 +201,6 @@ def train_portfolio_agent(
         episode_len=cfg["episode_len"],
         transaction_cost=cfg["transaction_cost"],
         max_single_weight=cfg["max_single_weight"],
-        max_cash_weight=cfg["max_cash_weight"],
         reward_mode=cfg["reward_mode"],
         sortino_lambda=cfg["sortino_lambda"],
     )
@@ -263,7 +261,7 @@ def train_portfolio_agent(
             avg_r  = float(np.mean(episode_rewards[-20:]))
             # Pesos medios del episodio
             w_mean = trajectory["actions"].mean(axis=0)
-            top3   = sorted(zip(tickers + ["CASH"], w_mean.tolist()), key=lambda x: -x[1])[:3]
+            top3   = sorted(zip(tickers, w_mean.tolist()), key=lambda x: -x[1])[:3]
             top3_str = " | ".join(f"{t}:{w:.2f}" for t, w in top3)
             print(
                 f"  Epoch {epoch:4d}/{n_epochs}  "
@@ -317,12 +315,11 @@ def evaluate_portfolio_agent(
     weight_history = []
 
     agent.policy.eval()
-    weights = np.ones(n_tickers + 1, dtype=np.float32) / (n_tickers + 1)
+    weights = np.ones(n_tickers, dtype=np.float32) / n_tickers
 
     with torch.no_grad():
         for t in range(window, n_dates - 1):
-            # Construir estado
-            chunk = features[t - window:t]  # (window, n_tickers, n_features)
+            chunk = features[t - window:t]
             from sklearn.preprocessing import MinMaxScaler
             state = np.zeros((n_tickers, window, features.shape[2]), dtype=np.float32)
             for i in range(n_tickers):
@@ -336,13 +333,12 @@ def evaluate_portfolio_agent(
             new_weights, _ = agent.policy(state_t)
             new_weights = new_weights.squeeze(0).cpu().numpy()
 
-            # Retornos del día
             price_now  = prices[t, :]
             price_next = prices[t + 1, :]
             log_rets   = np.log(price_next / (price_now + 1e-10))
 
             tc_cost  = cfg["transaction_cost"] * np.abs(new_weights - weights).sum()
-            port_ret = float(np.dot(new_weights[:n_tickers], log_rets)) - tc_cost
+            port_ret = float(np.dot(new_weights, log_rets)) - tc_cost
 
             portfolio_rets.append(port_ret)
             weight_history.append(new_weights.copy())
@@ -370,7 +366,7 @@ def evaluate_portfolio_agent(
         "sharpe":        round(sharpe, 3),
         "sortino":       round(sortino, 3),
         "max_drawdown":  round(max_dd, 2),
-        "avg_weights":   {t: round(float(w), 3) for t, w in zip(tickers + ["CASH"], avg_w)},
+        "avg_weights":   {t: round(float(w), 3) for t, w in zip(tickers, avg_w)},
     }
 
     if verbose:
@@ -385,7 +381,7 @@ def evaluate_portfolio_agent(
         print(f"  Sortino ratio     : {sortino:.3f}")
         print(f"  Max drawdown      : {max_dd:.2f}%")
         print(f"\n  Asignación media:")
-        for ticker, w_val in zip(tickers + ["CASH"], avg_w):
+        for ticker, w_val in zip(tickers, avg_w):
             bar = "█" * int(w_val * 40)
             print(f"    {ticker:<6} {w_val:5.1%}  {bar}")
         print(f"{'='*w}\n")
@@ -456,19 +452,21 @@ class PortfolioAgent:
         while not done:
             state_t = torch.FloatTensor(state).unsqueeze(0).to(self.device)
             dist    = self.policy.get_distribution(state_t)
-            action  = dist.sample().squeeze(0)         # (n_tickers+1,)
+            action  = dist.sample().squeeze(0)         # (n_tickers,)
             log_p   = dist.log_prob(action.unsqueeze(0)).squeeze(0)
             value   = self.policy.get_value(state_t)
 
             action_np = action.cpu().numpy().astype(np.float32)
-            # Renormalizar para que sume 1
             action_np = np.clip(action_np, 1e-6, 1.0)
             action_np = action_np / action_np.sum()
 
-            next_state, reward, done, _ = env.step(action_np)
+            next_state, reward, done, info = env.step(action_np)
+            # Guardar la acción clipeada real (la que el entorno usó)
+            # para que el gradiente PPO sea consistente con el reward recibido
+            action_used = info["weights"]
 
             states.append(state)
-            actions.append(action_np)
+            actions.append(action_used)
             rewards.append(reward)
             values.append(float(value.cpu()))
             log_probs.append(float(log_p.cpu()))
