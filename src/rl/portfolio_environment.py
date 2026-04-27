@@ -29,15 +29,16 @@ class PortfolioTradingEnv:
 
     def __init__(
         self,
-        prices:           np.ndarray,
-        features:         np.ndarray,
-        tickers:          list[str],
-        window:           int   = 40,
-        episode_len:      int   = 252,
-        transaction_cost: float = 0.0025,
+        prices:            np.ndarray,
+        features:          np.ndarray,
+        tickers:           list[str],
+        window:            int   = 40,
+        episode_len:       int   = 252,
+        transaction_cost:  float = 0.0025,
         max_single_weight: float = 0.40,
-        reward_mode:      str   = "sortino",
-        sortino_lambda:   float = 2.0,
+        max_cash_weight:   float = 0.25,
+        reward_mode:       str   = "sortino",
+        sortino_lambda:    float = 2.0,
     ):
         """
         Args:
@@ -56,6 +57,7 @@ class PortfolioTradingEnv:
         self.episode_len      = episode_len
         self.tc               = transaction_cost
         self.max_w            = max_single_weight
+        self.max_cash         = max_cash_weight
         self.reward_mode      = reward_mode
         self.sortino_lambda   = sortino_lambda
 
@@ -124,11 +126,36 @@ class PortfolioTradingEnv:
         return state
 
     def _clip_and_renorm(self, weights: np.ndarray) -> np.ndarray:
-        """Clipa a max_single_weight y renormaliza para que sume 1."""
-        w = np.clip(weights, 0.0, self.max_w)
+        """
+        Clipa pesos y renormaliza para que sumen 1.
+
+        Cash se clipa por separado a max_cash_weight ANTES de la renormalización
+        general, evitando que la renorm preserve una posición de 100% cash cuando
+        todos los tickers están a 0.
+        """
+        w = weights.copy().astype(np.float64)
+
+        # 1. Aplicar tope de cash (último elemento) explícitamente
+        w[self.n_tickers] = min(w[self.n_tickers], self.max_cash)
+
+        # 2. Clipar tickers individuales
+        w[:self.n_tickers] = np.clip(w[:self.n_tickers], 0.0, self.max_w)
+
+        # 3. Asegurar inversión mínima: si los tickers suman menos que 1-max_cash,
+        #    distribuir el mínimo de inversión proporcionalmente entre ellos
+        min_invest = 1.0 - self.max_cash
+        ticker_sum = w[:self.n_tickers].sum()
+        if ticker_sum < min_invest:
+            if ticker_sum < 1e-8:
+                w[:self.n_tickers] = min_invest / self.n_tickers
+            else:
+                w[:self.n_tickers] *= (min_invest / ticker_sum)
+
+        # 4. Renormalizar para que sume exactamente 1
         total = w.sum()
         if total < 1e-8:
             w = np.ones_like(w) / len(w)
         else:
-            w = w / total
+            w /= total
+
         return w.astype(np.float32)

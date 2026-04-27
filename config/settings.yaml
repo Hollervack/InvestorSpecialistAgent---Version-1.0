@@ -196,13 +196,14 @@ portfolio_rl:
   learning_rate: 0.0003
   clip_eps: 0.2
   value_coef: 0.5
-  entropy_coef: 0.02
+  entropy_coef: 0.05
   ppo_epochs: 4
   batch_size: 32
   gamma: 0.99
   lam: 0.95
   transaction_cost: 0.0025
   max_single_weight: 0.40
+  max_cash_weight: 0.25
   train_start: '2010-01-01'
   train_end: '2021-12-31'
   augmentation_noise: 0.003
