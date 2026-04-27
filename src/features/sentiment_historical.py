@@ -42,6 +42,10 @@ TICKER_TO_ALIASES: dict[str, list[str]] = {
     "AMZN":  ["amazon", "amzn", "aws"],
     "AVGO":  ["broadcom", "avgo", "hock tan"],
     "TSLA":  ["tesla", "tsla"],
+    "JPM":   ["jpmorgan", "jp morgan", "jamie dimon", "jpm", "chase"],
+    "XOM":   ["exxon", "exxonmobil", "xom", "exxon mobil"],
+    "LLY":   ["eli lilly", "lilly", "lly", "ozempic", "tirzepatide", "mounjaro"],
+    "GLD":   ["gold", "gold etf", "bullion", "precious metals"],
 }
 
 # Tickers alternativos que algunos datasets usan para el mismo activo

@@ -118,6 +118,10 @@ competitors:
   NVDA: AMD
   AMZN: META
   AVGO: MRVL
+  JPM: BAC
+  XOM: CVX
+  LLY: NVO
+  GLD: SLV
 
 # Overrides por ticker — sobreescriben las secciones globales correspondientes.
 # Útil para activos con perfil de volatilidad distinto (ej. NVDA ~70% anual vs ~30% GOOGL).
