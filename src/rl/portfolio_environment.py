@@ -92,7 +92,14 @@ class PortfolioTradingEnv:
         tc_cost        = float(self.tc * np.abs(new_weights - self.weights).sum())
         net_ret        = portfolio_ret - tc_cost
 
-        if self.reward_mode == "sortino":
+        if self.reward_mode == "relative":
+            # Exceso sobre equal-weight (9 tickers, sin cash).
+            # Equal-weight baseline: media simple de los retornos.
+            # Cash implícitamente penalizado (contribuye 0 al portfolio
+            # pero la baseline usa el retorno completo de los tickers).
+            eq_ret = float(np.mean(log_rets))
+            reward = net_ret - eq_ret
+        elif self.reward_mode == "sortino":
             downside = min(net_ret, 0.0)
             reward   = net_ret - self.sortino_lambda * downside ** 2
         else:

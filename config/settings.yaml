@@ -196,7 +196,7 @@ portfolio_rl:
   learning_rate: 0.0003
   clip_eps: 0.2
   value_coef: 0.5
-  entropy_coef: 0.05
+  entropy_coef: 0.02
   ppo_epochs: 4
   batch_size: 32
   gamma: 0.99
@@ -207,5 +207,5 @@ portfolio_rl:
   train_start: '2010-01-01'
   train_end: '2021-12-31'
   augmentation_noise: 0.003
-  reward_mode: 'simple'
+  reward_mode: 'relative'
   sortino_lambda: 2.0
