@@ -206,5 +206,5 @@ portfolio_rl:
   train_start: '2010-01-01'
   train_end: '2021-12-31'
   augmentation_noise: 0.003
-  reward_mode: 'sortino'
+  reward_mode: 'simple'
   sortino_lambda: 2.0
