@@ -29,7 +29,9 @@ _CACHE_DIR = Path("data/cache")
 
 
 def _strip_tz(df: pd.DataFrame) -> pd.DataFrame:
-    if df.index.tz is not None:
+    if df.empty:
+        return df
+    if hasattr(df.index, "tz") and df.index.tz is not None:
         df.index = df.index.tz_localize(None)
     return df
 
