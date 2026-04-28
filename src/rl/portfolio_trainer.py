@@ -62,7 +62,8 @@ def _get_portfolio_config() -> dict:
         "gamma":             0.99,
         "lam":               0.95,
         "transaction_cost":  0.0025,
-        "max_single_weight": 0.40,
+        "max_single_weight": 0.35,
+        "min_single_weight": 0.03,
         "train_start":       "2010-01-01",
         "train_end":         "2021-12-31",
         "augmentation_noise": 0.003,
@@ -201,6 +202,7 @@ def train_portfolio_agent(
         episode_len=cfg["episode_len"],
         transaction_cost=cfg["transaction_cost"],
         max_single_weight=cfg["max_single_weight"],
+        min_single_weight=cfg["min_single_weight"],
         reward_mode=cfg["reward_mode"],
         sortino_lambda=cfg["sortino_lambda"],
     )

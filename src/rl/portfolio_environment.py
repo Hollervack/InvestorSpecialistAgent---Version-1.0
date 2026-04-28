@@ -35,7 +35,8 @@ class PortfolioTradingEnv:
         window:            int   = 40,
         episode_len:       int   = 252,
         transaction_cost:  float = 0.0025,
-        max_single_weight: float = 0.40,
+        max_single_weight: float = 0.35,
+        min_single_weight: float = 0.03,
         reward_mode:       str   = "relative",
         sortino_lambda:    float = 2.0,
     ):
@@ -56,6 +57,7 @@ class PortfolioTradingEnv:
         self.episode_len    = episode_len
         self.tc             = transaction_cost
         self.max_w          = max_single_weight
+        self.min_w          = min_single_weight
         self.reward_mode    = reward_mode
         self.sortino_lambda = sortino_lambda
 
@@ -124,11 +126,27 @@ class PortfolioTradingEnv:
         return state
 
     def _clip_and_renorm(self, weights: np.ndarray) -> np.ndarray:
-        """Clipa cada ticker a max_single_weight y renormaliza para que sumen 1."""
-        w = np.clip(weights, 0.0, self.max_w).astype(np.float64)
-        total = w.sum()
-        if total < 1e-8:
-            w = np.ones(self.n_tickers, dtype=np.float64) / self.n_tickers
-        else:
+        """
+        Clipa cada ticker a [min_w, max_w] y renormaliza de forma iterativa.
+
+        La renormalización simple no preserva max_w cuando todos los demás
+        pesos son cero (ej: XOM=0.40, resto=0 → renorm da XOM=100%).
+        La versión iterativa redistribuye el exceso hasta converger.
+        """
+        w = np.clip(weights, self.min_w, self.max_w).astype(np.float64)
+
+        for _ in range(20):
+            total = w.sum()
+            if total < 1e-8:
+                w = np.ones(self.n_tickers) * self.min_w
+                break
             w /= total
+            excess  = np.maximum(w - self.max_w, 0.0)
+            deficit = np.maximum(self.min_w - w, 0.0)
+            if excess.sum() < 1e-9 and deficit.sum() < 1e-9:
+                break
+            w = np.clip(w, self.min_w, self.max_w)
+
+        # Renorm final para garantizar suma = 1
+        w /= w.sum()
         return w.astype(np.float32)
