@@ -335,6 +335,10 @@ def evaluate_portfolio_agent(
             new_weights, _ = agent.policy(state_t)
             new_weights = new_weights.squeeze(0).cpu().numpy()
 
+            # Protección NaN en pesos (si la política produce NaN, usar equal-weight)
+            if np.any(np.isnan(new_weights)):
+                new_weights = np.ones(n_tickers, dtype=np.float32) / n_tickers
+
             price_now  = prices[t, :]
             price_next = prices[t + 1, :]
             log_rets   = np.log(price_next / (price_now + 1e-10))
@@ -342,8 +346,9 @@ def evaluate_portfolio_agent(
             tc_cost  = cfg["transaction_cost"] * np.abs(new_weights - weights).sum()
             port_ret = float(np.dot(new_weights, log_rets)) - tc_cost
 
-            portfolio_rets.append(port_ret)
-            weight_history.append(new_weights.copy())
+            if not np.isnan(port_ret):
+                portfolio_rets.append(port_ret)
+                weight_history.append(new_weights.copy())
             weights = new_weights
 
     r  = np.array(portfolio_rets)

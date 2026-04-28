@@ -184,22 +184,15 @@ class PortfolioActorCritic(nn.Module):
         """
         Inferencia sin exploración: devuelve (weights, value).
 
-        Modo de Dirichlet = (αᵢ - 1) / (∑α - n), válido cuando ∀αᵢ > 1.
-        Si algún αᵢ ≤ 1, fallback a softmax(α).
+        Usamos softmax sobre los logits del actor como pesos deterministas.
+        Evitamos el modo del Dirichlet = (α-1)/(Σα-n) que produce 0/0
+        cuando α → 1.0 (gradiente de softplus → 0 al inicio del training).
         """
         h         = self._encode(state)
         alpha_raw = self.actor(h)
-        alpha     = F.softplus(alpha_raw) + 1.0
-        n         = alpha.shape[-1]
-
-        # Modo del Dirichlet
-        mode = (alpha - 1.0) / (alpha.sum(dim=-1, keepdim=True) - n)
-        mode = torch.clamp(mode, 0.0, 1.0)
-        # Renormalizar por si hay errores numéricos
-        mode = mode / mode.sum(dim=-1, keepdim=True).clamp(1e-8)
-
-        value = self.critic(h).squeeze(-1)
-        return mode, value
+        weights   = F.softmax(alpha_raw, dim=-1)
+        value     = self.critic(h).squeeze(-1)
+        return weights, value
 
     # ── PPO update ─────────────────────────────────────────────────────────────
 
