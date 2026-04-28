@@ -437,7 +437,7 @@ class PortfolioAgent:
         lr:            float = 3e-4,
         gamma:         float = 0.99,
         lam:           float = 0.95,
-        max_grad_norm: float = 0.5,
+        max_grad_norm: float = 0.3,
     ):
         self.policy        = policy.to(device)
         self.device        = device
@@ -460,20 +460,23 @@ class PortfolioAgent:
             state_t = torch.FloatTensor(state).unsqueeze(0).to(self.device)
             dist    = self.policy.get_distribution(state_t)
             action  = dist.sample().squeeze(0)         # (n_tickers,)
-            log_p   = dist.log_prob(action.unsqueeze(0)).squeeze(0)
             value   = self.policy.get_value(state_t)
 
+            # Normalizar al simplex
             action_np = action.cpu().numpy().astype(np.float32)
             action_np = np.clip(action_np, 1e-6, 1.0)
             action_np = action_np / action_np.sum()
 
-            next_state, reward, done, info = env.step(action_np)
-            # Guardar la acción clipeada real (la que el entorno usó)
-            # para que el gradiente PPO sea consistente con el reward recibido
-            action_used = info["weights"]
+            # Aplicar constraints [min_w, max_w] ANTES de calcular log_prob
+            # para garantizar consistencia PPO: old_lp y new_lp usan la misma acción
+            action_constrained = env._clip_and_renorm(action_np)
+            action_t = torch.FloatTensor(action_constrained).unsqueeze(0).to(self.device)
+            log_p    = dist.log_prob(action_t).squeeze(0)
+
+            next_state, reward, done, _ = env.step(action_constrained)
 
             states.append(state)
-            actions.append(action_used)
+            actions.append(action_constrained)
             rewards.append(reward)
             values.append(float(value.cpu()))
             log_probs.append(float(log_p.cpu()))
@@ -528,7 +531,14 @@ class PortfolioAgent:
                     states[mb], actions[mb]
                 )
 
-                ratio = torch.exp(log_probs_new - old_lps[mb])
+                # Guardia NaN: si algún valor es inválido saltar este mini-batch
+                if (torch.isnan(log_probs_new).any() or torch.isnan(vals_new).any()
+                        or torch.isnan(entropy).any()):
+                    continue
+
+                ratio = torch.exp(
+                    (log_probs_new - old_lps[mb]).clamp(-10.0, 10.0)  # clamp ratio explícito
+                )
                 surr1 = ratio * advantages[mb]
                 surr2 = torch.clamp(ratio, 1 - self.clip_eps, 1 + self.clip_eps) * advantages[mb]
 
@@ -541,6 +551,9 @@ class PortfolioAgent:
                     + self.value_coef   * value_loss
                     + self.entropy_coef * entropy_loss
                 )
+
+                if torch.isnan(loss):
+                    continue
 
                 self.optimizer.zero_grad()
                 loss.backward()
