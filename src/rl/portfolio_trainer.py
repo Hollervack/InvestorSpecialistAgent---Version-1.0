@@ -62,8 +62,7 @@ def _get_portfolio_config() -> dict:
         "gamma":             0.99,
         "lam":               0.95,
         "transaction_cost":  0.0025,
-        "max_single_weight": 0.35,
-        "min_single_weight": 0.03,
+        "max_single_weight": 0.40,
         "train_start":       "2010-01-01",
         "train_end":         "2021-12-31",
         "augmentation_noise": 0.003,
@@ -202,7 +201,6 @@ def train_portfolio_agent(
         episode_len=cfg["episode_len"],
         transaction_cost=cfg["transaction_cost"],
         max_single_weight=cfg["max_single_weight"],
-        min_single_weight=cfg["min_single_weight"],
         reward_mode=cfg["reward_mode"],
         sortino_lambda=cfg["sortino_lambda"],
     )
@@ -335,9 +333,22 @@ def evaluate_portfolio_agent(
             new_weights, _ = agent.policy(state_t)
             new_weights = new_weights.squeeze(0).cpu().numpy()
 
-            # Protección NaN en pesos (si la política produce NaN, usar equal-weight)
+            # Protección NaN
             if np.any(np.isnan(new_weights)):
                 new_weights = np.ones(n_tickers, dtype=np.float32) / n_tickers
+
+            # Aplicar las mismas constraints que durante training
+            # (max_single_weight iterativo) para evaluación consistente
+            max_w = cfg["max_single_weight"]
+            w = np.clip(new_weights, 0.0, max_w).astype(np.float64)
+            for _ in range(20):
+                total = w.sum()
+                if total < 1e-8:
+                    w = np.ones(n_tickers) / n_tickers; break
+                w /= total
+                if np.all(w <= max_w + 1e-9): break
+                w = np.clip(w, 0.0, max_w)
+            new_weights = (w / w.sum()).astype(np.float32)
 
             price_now  = prices[t, :]
             price_next = prices[t + 1, :]
