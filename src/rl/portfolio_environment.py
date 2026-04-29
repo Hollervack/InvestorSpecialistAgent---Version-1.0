@@ -73,18 +73,21 @@ class PortfolioTradingEnv:
         prices:            np.ndarray,
         features:          np.ndarray,
         tickers:           list[str],
-        window:            int   = 40,
-        episode_len:       int   = 252,
-        transaction_cost:  float = 0.0025,
-        max_single_weight: float = 0.40,
-        reward_mode:       str   = "relative",
-        sortino_lambda:    float = 2.0,
+        window:            int            = 40,
+        episode_len:       int            = 252,
+        transaction_cost:  float          = 0.0025,
+        max_single_weight: float          = 0.40,
+        reward_mode:       str            = "relative",
+        sortino_lambda:    float          = 2.0,
+        signals:           np.ndarray | None = None,
     ):
         """
         Args:
             prices:   (n_dates, n_tickers) — precios de cierre alineados
             features: (n_dates, n_tickers, n_features) — features alineadas
             tickers:  lista de símbolos en el mismo orden que los arrays
+            signals:  (n_dates, n_tickers) — prob_up de cada modelo individual.
+                      Si se proporciona, se añade como feature extra al estado.
         """
         self.prices     = prices.astype(np.float64)
         self.features   = features.astype(np.float32)
@@ -92,6 +95,11 @@ class PortfolioTradingEnv:
         self.n_tickers  = len(tickers)
         self.n_dates    = prices.shape[0]
         self.n_features = features.shape[2]
+
+        # Señales individuales: (n_dates, n_tickers) en [0,1]
+        # Se añaden como columna extra al estado tras el escalado MinMax
+        self.signals          = signals
+        self.n_features_total = self.n_features + (1 if signals is not None else 0)
 
         self.window         = window
         self.episode_len    = episode_len
@@ -142,7 +150,7 @@ class PortfolioTradingEnv:
         done         = self.t >= self.t_end
 
         next_state = self._get_state() if not done else np.zeros(
-            (self.n_tickers, self.window, self.n_features), dtype=np.float32
+            (self.n_tickers, self.window, self.n_features_total), dtype=np.float32
         )
         return next_state, reward, done, {
             "portfolio_ret": net_ret,
@@ -152,16 +160,27 @@ class PortfolioTradingEnv:
     # ── Internos ───────────────────────────────────────────────────────────────
 
     def _get_state(self) -> np.ndarray:
-        """Devuelve (n_tickers, window, n_features) escalado per-window por ticker."""
+        """
+        Devuelve (n_tickers, window, n_features_total) escalado per-window.
+        Si hay señales individuales, se añaden como columna extra (sin escalar,
+        ya están en [0,1]) tras el MinMaxScaler de las features de mercado.
+        """
         chunk = self.features[self.t - self.window : self.t]
-        state = np.zeros((self.n_tickers, self.window, self.n_features), dtype=np.float32)
+        state = np.zeros(
+            (self.n_tickers, self.window, self.n_features_total), dtype=np.float32
+        )
         for i in range(self.n_tickers):
             ticker_chunk = chunk[:, i, :]
             scaler = MinMaxScaler()
             try:
-                state[i] = scaler.fit_transform(ticker_chunk).astype(np.float32)
+                scaled = scaler.fit_transform(ticker_chunk).astype(np.float32)
             except Exception:
-                state[i] = ticker_chunk
+                scaled = ticker_chunk
+            state[i, :, :self.n_features] = scaled
+
+            # Columna extra: prob_up del modelo individual (mismo valor en toda la ventana)
+            if self.signals is not None:
+                state[i, :, self.n_features] = self.signals[self.t, i]
         return state
 
     def _clip_and_renorm(self, weights: np.ndarray) -> np.ndarray:

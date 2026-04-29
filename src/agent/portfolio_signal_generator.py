@@ -53,16 +53,16 @@ def generate_portfolio_weights(verbose: bool = True) -> dict[str, float]:
         equal = round(1.0 / (n + 1), 4)
         return {t: equal for t in tickers} | {"CASH": equal}
 
-    # Construir estado (n_tickers, window, n_features)
-    n_tickers  = len(tickers)
-    n_features = len(features_list)
-    state      = np.zeros((n_tickers, window, n_features), dtype=np.float32)
+    # Construir estado (n_tickers, window, n_features + 1 si hay señales)
+    n_tickers       = len(tickers)
+    n_features      = len(features_list)
+    n_features_total = n_features + 1  # +1 para prob_up del modelo individual
+    state = np.zeros((n_tickers, window, n_features_total), dtype=np.float32)
 
     days_needed = window + 60  # margen para indicadores rolling
 
     for i, ticker in enumerate(tickers):
         try:
-            # Actualizar config para que indicadores usen el ticker correcto
             cfg_module.load_config()["data"]["ticker"] = ticker
 
             df_raw = yf.Ticker(ticker).history(period=f"{days_needed}d")
@@ -78,15 +78,24 @@ def generate_portfolio_weights(verbose: bool = True) -> dict[str, float]:
 
             feat_chunk = df[features_list].values[-window:].astype(np.float32)
             scaler     = MinMaxScaler()
-            state[i]   = scaler.fit_transform(feat_chunk)
+            state[i, :, :n_features] = scaler.fit_transform(feat_chunk)
+
+            # Añadir prob_up del modelo individual como feature extra
+            try:
+                from src.agent.signal_generator import generate_signal
+                _, prob_up, _ = generate_signal()
+                state[i, :, n_features] = float(prob_up)
+            except Exception:
+                state[i, :, n_features] = 0.5  # neutral si falla
 
         except Exception as exc:
             logger.warning("Error procesando %s para portfolio signal: %s", ticker, exc)
+            state[i, :, n_features] = 0.5
 
     # Ejecutar política
     agent.policy.eval()
     with torch.no_grad():
-        state_t     = torch.FloatTensor(state).unsqueeze(0).to(agent.device)
+        state_t      = torch.FloatTensor(state).unsqueeze(0).to(agent.device)
         weights_t, _ = agent.policy(state_t)
         weights_np  = weights_t.squeeze(0).cpu().numpy()
 

@@ -24,12 +24,90 @@ import pandas as pd
 import torch
 import torch.optim as optim
 
-from src.rl.portfolio_environment import PortfolioTradingEnv
+from src.rl.portfolio_environment import PortfolioTradingEnv, project_weights
 from src.rl.portfolio_policy import PortfolioActorCritic
 from src.utils.config import get
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+# ── Pre-cómputo de señales individuales ───────────────────────────────────────
+
+def _precompute_individual_signals(
+    tickers:       list[str],
+    features:      np.ndarray,   # (n_dates, n_tickers, n_features)
+    features_list: list[str],
+    window:        int,
+) -> np.ndarray:
+    """
+    Ejecuta el ensemble de cada ticker sobre todo el periodo alineado y devuelve
+    (n_dates, n_tickers) con prob_up ∈ [0,1]. Las primeras `window` filas = 0.5.
+
+    Usa los modelos individuales ya entrenados (Transformer + XGBoost + meta-learner).
+    Si un ticker no tiene modelos, se usa 0.5 (neutral).
+    """
+    from src.utils import config as cfg_module
+    from src.backtesting.backtest import _load_ensemble_models, _build_windows
+    from src.models.ensemble import ensemble_predict_batch
+    from src.models.meta_learner import load_meta_learner
+    from src.rl.rl_predictor import load_rl_agent, predict_rl_batch
+
+    n_dates    = features.shape[0]
+    n_tickers  = len(tickers)
+    signals    = np.full((n_dates, n_tickers), 0.5, dtype=np.float32)
+
+    for i, ticker in enumerate(tickers):
+        logger.info("[G1 signals] Pre-computando señales individuales para %s...", ticker)
+        try:
+            cfg_module.load_config()["data"]["ticker"] = ticker
+
+            # Cargar ensemble del ticker
+            model_long, xgb_model, model_short = _load_ensemble_models(ticker)
+            meta = load_meta_learner(ticker)
+            rl_agent = load_rl_agent(ticker)
+
+            # Construir todas las ventanas posibles desde index window hasta n_dates
+            n_bars   = n_dates - window
+            ticker_features = features[:, i, :]   # (n_dates, n_features)
+
+            # Construir (n_bars, window, n_features) manualmente
+            X_list = []
+            from sklearn.preprocessing import MinMaxScaler
+            for t in range(window, n_dates):
+                chunk = ticker_features[t - window:t]
+                sc = MinMaxScaler()
+                try:
+                    X_list.append(sc.fit_transform(chunk).astype(np.float32))
+                except Exception:
+                    X_list.append(chunk.astype(np.float32))
+            X_batch = np.array(X_list)  # (n_bars, window, n_features)
+
+            # Señales RL opcionales
+            probs_rl = None
+            if rl_agent is not None:
+                try:
+                    probs_rl = predict_rl_batch(rl_agent, X_batch)
+                except Exception:
+                    pass
+
+            # Predicción ensemble
+            probs = ensemble_predict_batch(
+                model_long, xgb_model, X_batch,
+                lstm_short=model_short,
+                meta_learner=meta,
+                probs_rl=probs_rl,
+            )
+
+            signals[window:, i] = probs.astype(np.float32)
+            logger.info("[G1 signals] %s: %d señales pre-computadas", ticker, n_bars)
+
+        except Exception as exc:
+            logger.warning(
+                "[G1 signals] %s sin modelos — usando 0.5 neutral: %s", ticker, exc
+            )
+
+    return signals
 
 MODELS_DIR = "src/models"
 PORTFOLIO_PREFIX = "PORTFOLIO_rl"
@@ -192,7 +270,14 @@ def train_portfolio_agent(
         )
     print(f"[G1] Datos: {len(dates)} fechas | {len(tickers)} tickers | {features.shape[2]} features")
 
-    # 2. Entorno
+    # 2. Pre-computar señales individuales (prob_up de cada ensemble)
+    print(f"[G1] Pre-computando señales individuales ({len(tickers)} tickers × {len(dates)} fechas)...")
+    signals = _precompute_individual_signals(
+        tickers, features, features_list, cfg["window"]
+    )
+    print(f"[G1] Señales listas — shape={signals.shape}, mean={signals.mean():.3f}")
+
+    # 3. Entorno
     env = PortfolioTradingEnv(
         prices=prices,
         features=features,
@@ -203,10 +288,11 @@ def train_portfolio_agent(
         max_single_weight=cfg["max_single_weight"],
         reward_mode=cfg["reward_mode"],
         sortino_lambda=cfg["sortino_lambda"],
+        signals=signals,
     )
 
-    # 3. Política y agente
-    n_features = features.shape[2]
+    # 4. Política y agente (n_features_total incluye la señal individual extra)
+    n_features = env.n_features_total
     policy = PortfolioActorCritic(
         n_tickers=len(tickers),
         n_features=n_features,
@@ -307,8 +393,15 @@ def evaluate_portfolio_agent(
         tickers, features_list, test_start, "2099-01-01"
     )
 
-    n_dates    = len(dates)
+    # Pre-computar señales individuales para el periodo test
     window     = cfg["window"]
+    n_features = features.shape[2]
+    signals_test = _precompute_individual_signals(
+        tickers, features, features_list, window
+    )
+    n_features_total = n_features + 1  # +1 por la señal individual
+
+    n_dates    = len(dates)
     n_tickers  = len(tickers)
 
     portfolio_rets = []
@@ -321,13 +414,14 @@ def evaluate_portfolio_agent(
         for t in range(window, n_dates - 1):
             chunk = features[t - window:t]
             from sklearn.preprocessing import MinMaxScaler
-            state = np.zeros((n_tickers, window, features.shape[2]), dtype=np.float32)
+            state = np.zeros((n_tickers, window, n_features_total), dtype=np.float32)
             for i in range(n_tickers):
                 sc = MinMaxScaler()
                 try:
-                    state[i] = sc.fit_transform(chunk[:, i, :])
+                    state[i, :, :n_features] = sc.fit_transform(chunk[:, i, :])
                 except Exception:
-                    state[i] = chunk[:, i, :]
+                    state[i, :, :n_features] = chunk[:, i, :]
+                state[i, :, n_features] = signals_test[t, i]  # señal individual
 
             state_t = torch.FloatTensor(state).unsqueeze(0).to(agent.device)
             new_weights, _ = agent.policy(state_t)
