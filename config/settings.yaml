@@ -85,7 +85,7 @@ signals:
   rsi_oversold: 30
   uncertainty_threshold: 0.12
 backtesting:
-  start_date: '2022-01-01'
+  start_date: '2023-01-01'
   end_date: null
   min_rows: 100
 scheduler:
@@ -164,9 +164,9 @@ rl:
   n_epochs: 1000
   episode_len: 252
   transaction_cost: 0.0025
-  # Datos de entrenamiento (separados del test supervisado 2022+)
+  # Datos de entrenamiento (separados del test supervisado 2023+)
   train_start: '2010-01-01'
-  train_end: '2021-12-31'
+  train_end: '2022-12-31'
   # Augmentación
   augmentation_noise: 0.005
   # Peso del agente RL en el blend final con el ensemble supervisado
@@ -204,7 +204,7 @@ portfolio_rl:
   transaction_cost: 0.0025
   max_single_weight: 0.40
   train_start: '2010-01-01'
-  train_end: '2021-12-31'
+  train_end: '2022-12-31'
   augmentation_noise: 0.003
   reward_mode: 'relative'
   sortino_lambda: 2.0
