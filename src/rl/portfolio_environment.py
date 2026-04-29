@@ -24,6 +24,47 @@ import numpy as np
 from sklearn.preprocessing import MinMaxScaler
 
 
+def project_weights(weights: np.ndarray, max_w: float, n: int) -> np.ndarray:
+    """
+    Proyecta pesos al simplex con cota superior max_w por ticker.
+
+    Algoritmo correcto para redistribuir el exceso cuando un ticker domina:
+      1. Normalizar al simplex
+      2. Clipar los que superan max_w
+      3. Redistribuir el exceso entre los que no están capeados.
+         Si todos los no-capeados tienen peso 0, distribuir igualmente.
+      4. Repetir hasta convergencia.
+
+    Ejemplo: XOM=100% → XOM=40%, restantes=60%/8 = 7.5% cada uno.
+    """
+    w = np.array(weights, dtype=np.float64)
+    w = np.clip(w, 0.0, 1.0)
+
+    for _ in range(50):
+        total = w.sum()
+        if total < 1e-10:
+            return np.ones(n, dtype=np.float32) / n
+        w /= total
+
+        over     = w > max_w + 1e-9
+        if not over.any():
+            break
+
+        excess   = (w[over] - max_w).sum()
+        w[over]  = max_w
+
+        under    = ~over
+        under_sum = w[under].sum()
+        if under_sum < 1e-10:
+            # Todos los no-capeados son 0 → distribuir igualmente
+            w[under] = excess / under.sum()
+        else:
+            w[under] += excess * w[under] / under_sum
+
+    w = np.maximum(w, 0.0)
+    return (w / w.sum()).astype(np.float32)
+
+
 class PortfolioTradingEnv:
     """Entorno de trading multi-activo para el agente PPO de portfolio."""
 
@@ -124,24 +165,4 @@ class PortfolioTradingEnv:
         return state
 
     def _clip_and_renorm(self, weights: np.ndarray) -> np.ndarray:
-        """
-        Clipa cada ticker a [0, max_w] y renormaliza de forma iterativa.
-
-        La renormalización simple no preserva max_w cuando todos los demás
-        pesos son cero (ej: XOM=0.40, resto=0 → renorm da XOM=100%).
-        La versión iterativa redistribuye el exceso hasta converger.
-        """
-        w = np.clip(weights, 0.0, self.max_w).astype(np.float64)
-
-        for _ in range(20):
-            total = w.sum()
-            if total < 1e-8:
-                w = np.ones(self.n_tickers, dtype=np.float64) / self.n_tickers
-                break
-            w /= total
-            if np.all(w <= self.max_w + 1e-9):
-                break
-            w = np.clip(w, 0.0, self.max_w)
-
-        w /= w.sum()
-        return w.astype(np.float32)
+        return project_weights(weights, self.max_w, self.n_tickers)

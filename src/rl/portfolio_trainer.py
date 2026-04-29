@@ -338,17 +338,8 @@ def evaluate_portfolio_agent(
                 new_weights = np.ones(n_tickers, dtype=np.float32) / n_tickers
 
             # Aplicar las mismas constraints que durante training
-            # (max_single_weight iterativo) para evaluación consistente
-            max_w = cfg["max_single_weight"]
-            w = np.clip(new_weights, 0.0, max_w).astype(np.float64)
-            for _ in range(20):
-                total = w.sum()
-                if total < 1e-8:
-                    w = np.ones(n_tickers) / n_tickers; break
-                w /= total
-                if np.all(w <= max_w + 1e-9): break
-                w = np.clip(w, 0.0, max_w)
-            new_weights = (w / w.sum()).astype(np.float32)
+            from src.rl.portfolio_environment import project_weights
+            new_weights = project_weights(new_weights, cfg["max_single_weight"], n_tickers)
 
             price_now  = prices[t, :]
             price_next = prices[t + 1, :]
