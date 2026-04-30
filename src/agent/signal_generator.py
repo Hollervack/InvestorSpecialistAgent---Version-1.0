@@ -66,7 +66,7 @@ def prepare_latest_window(df, window: int = None):
     return X, scaler
 
 
-def generate_signal():
+def generate_signal(send_telegram: bool = True):
     """
     Genera la señal de inversión para el siguiente día.
     El modelo LSTM devuelve una probabilidad de subida (0-1).
@@ -221,7 +221,8 @@ def generate_signal():
         f"🎯 Señal: <b>{signal_display}</b>\n"
         f"📝 {reason}"
     )
-    send_telegram_message(message)
+    if send_telegram:
+        send_telegram_message(message)
 
     return signal, prob_up, current_price
 

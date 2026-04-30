@@ -99,6 +99,10 @@ def generate_portfolio_weights(verbose: bool = True) -> dict[str, float]:
         weights_t, _ = agent.policy(state_t)
         weights_np  = weights_t.squeeze(0).cpu().numpy()
 
+    # Aplicar el mismo cap que durante el entrenamiento
+    from src.rl.portfolio_environment import project_weights
+    weights_np = project_weights(weights_np, cfg["max_single_weight"], n_tickers)
+
     # Construir resultado (sin cash — siempre 100% invertido)
     result: dict[str, float] = {}
     for j, ticker in enumerate(tickers):

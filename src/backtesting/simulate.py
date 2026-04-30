@@ -32,25 +32,16 @@ SELL_SIGNALS = {"VENDE", "VENDE_FUERTE"}
 
 
 def _load_ensemble_models(ticker: str):
-    """Carga los modelos LSTM (Keras) + XGBoost para la simulación de portfolio."""
-    from tensorflow.keras.models import load_model
-    from src.models.lstm_model import get_latest_model_path, get_latest_short_model_path
-    from src.models.xgboost_model import load_xgboost
+    """Carga Transformer largo + XGBoost + Transformer corto + meta-learner para la simulación."""
+    from src.backtesting.backtest import _load_ensemble_models as _bt_load
+    from src.models.meta_learner import load_meta_learner
 
-    lstm_long = load_model(get_latest_model_path(ticker))
-    xgb_model = load_xgboost(ticker)
+    model_long, xgb_model, model_short = _bt_load(ticker)
+    meta = load_meta_learner(ticker)
 
-    lstm_short = None
-    short_path = get_latest_short_model_path(ticker)
-    if short_path:
-        try:
-            lstm_short = load_model(short_path)
-        except Exception as e:
-            logger.warning("No se pudo cargar LSTM corto: %s", e)
-
-    n = 3 if lstm_short is not None else 2
-    logger.info("Modelos cargados para simulación (%d modelos)", n)
-    return lstm_long, xgb_model, lstm_short
+    n = sum(x is not None for x in [model_long, xgb_model, model_short, meta])
+    logger.info("Modelos cargados para simulación (%d componentes)", n)
+    return model_long, xgb_model, model_short, meta
 
 
 def _build_windows(df: pd.DataFrame, window: int, features: list[str], n_bars: int) -> np.ndarray:
@@ -157,12 +148,24 @@ def run_simulate(
 
     # ── Modelos ────────────────────────────────────────────────────────────────
     try:
-        lstm_long, xgb_model, lstm_short = _load_ensemble_models(ticker)
+        model_long, xgb_model, model_short, meta = _load_ensemble_models(ticker)
     except (FileNotFoundError, Exception) as e:
         raise RuntimeError(
             f"No hay modelos entrenados para {ticker}. "
             "Ejecuta primero: python -m src.main train"
         ) from e
+
+    # ── Agente RL (opcional — si existe mejora el meta-learner) ───────────────
+    probs_rl = None
+    try:
+        from src.rl.rl_predictor import load_rl_agent, predict_rl_batch
+        rl_agent = load_rl_agent(ticker)
+        if rl_agent is not None:
+            n_bars_rl = len(df) - window
+            X_rl = _build_windows(df, window, features, n_bars_rl)
+            probs_rl = predict_rl_batch(rl_agent, X_rl)
+    except Exception as exc:
+        logger.debug("Agente RL no disponible para simulación: %s", exc)
 
     # ── Predicciones batch ─────────────────────────────────────────────────────
     n_bars = len(df) - window
@@ -170,7 +173,12 @@ def run_simulate(
     X_all = _build_windows(df, window, features, n_bars)
 
     from src.models.ensemble import ensemble_predict_batch
-    probs_up = ensemble_predict_batch(lstm_long, xgb_model, X_all, lstm_short=lstm_short)
+    probs_up = ensemble_predict_batch(
+        model_long, xgb_model, X_all,
+        lstm_short=model_short,
+        meta_learner=meta,
+        probs_rl=probs_rl,
+    )
 
     # ── Simulación de portfolio ────────────────────────────────────────────────
     # Fracciones por tipo de señal:
@@ -185,6 +193,7 @@ def run_simulate(
     avg_cost_basis = 0.0   # precio medio ponderado de las acciones en cartera
     trade_log: list[dict] = []
     equity_curve: list[float] = []
+    equity_dates: list[str]   = []
     wins   = 0
     losses = 0
 
@@ -202,6 +211,7 @@ def run_simulate(
 
         portfolio_value = cash + shares * current_price
         equity_curve.append(portfolio_value)
+        equity_dates.append(df.index[df_i].strftime("%Y-%m-%d"))
 
         if signal in BUY_FRACTION and cash >= MIN_SPEND:
             fraction        = BUY_FRACTION[signal]
@@ -323,6 +333,7 @@ def run_simulate(
         "commission_rate_pct": round(commission_rate * 100, 2),
         "trade_log":           trade_log,
         "equity_curve":        equity_curve,
+        "equity_dates":        equity_dates,
     }
 
     _log_summary(summary)

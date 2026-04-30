@@ -17,6 +17,8 @@ Modos de ejecución:
   shap                     — análisis de importancia de features con SHAP sobre XGBoost
   build-sentiment          — construye la caché de scores de sentimiento (FinBERT)
   download-sentiment-data  — descarga noticias históricas para el pipeline de sentimiento
+  portfolio-init-ewc       — G2: computa la Fisher Information Matrix para EWC (una vez tras G1)
+  portfolio-update         — G2: actualiza el agente portfolio con datos recientes (uso diario)
 
 Ejemplos:
   python -m src.main train --ticker GOOGL
@@ -279,6 +281,71 @@ def cmd_signal(args: argparse.Namespace) -> None:
     )
 
 
+def cmd_signal_all(args: argparse.Namespace) -> None:
+    """Genera señales para los 9 tickers del portfolio y envía UN único mensaje Telegram."""
+    from datetime import date as _date
+    from src.utils import config as cfg_module
+    from src.utils.config import get as cfg_get
+    from src.agent.signal_generator import generate_signal
+    from src.database.signal_store import save_signal
+    from src.database.performance_tracker import evaluate_pending_signals
+    from src.notifications.telegram_notifier import send_telegram_message
+
+    tickers = cfg_get("portfolio_rl", "tickers") or [
+        "GOOGL", "AAPL", "MSFT", "AMZN", "AVGO", "NVDA", "JPM", "LLY", "XOM"
+    ]
+
+    EMOJI = {
+        "COMPRA_FUERTE": "🟢", "COMPRA": "🟩", "ESPERA": "🟡",
+        "VENDE": "🟥", "VENDE_FUERTE": "🔴",
+    }
+
+    results, errors = [], []
+
+    for ticker in tickers:
+        try:
+            _resolve_paths(ticker)
+            cfg_module.load_config()["data"]["ticker"] = ticker
+            evaluate_pending_signals(ticker)
+            signal, prob_up, current_price = generate_signal(send_telegram=False)
+            save_signal(
+                ticker=ticker, current_price=current_price, signal=signal,
+                reason="Señal combinada LSTM + RSI + Bollinger",
+                predicted_price=prob_up, source="live",
+            )
+            results.append((ticker, signal, prob_up, current_price))
+            logger.info("signal-all | %s → %s (%.0f%%)", ticker, signal, prob_up * 100)
+        except Exception as exc:
+            logger.error("signal-all | error en %s: %s", ticker, exc)
+            errors.append(ticker)
+
+    if not results:
+        logger.warning("signal-all: sin resultados")
+        return
+
+    # Ordenar: alcistas primero (prob_up descendente)
+    results.sort(key=lambda x: -x[2])
+
+    lines = [f"📊 <b>Señales del día — {_date.today()}</b>\n"]
+    for ticker, signal, prob_up, price in results:
+        emoji = EMOJI.get(signal, "⬜")
+        lines.append(
+            f"{emoji} <code>{ticker:<6}</code> <b>{signal:<14}</b>  "
+            f"{prob_up:.0%}  <code>${price:.2f}</code>"
+        )
+    if errors:
+        lines.append(f"\n⚠️ Error en: {', '.join(errors)}")
+
+    send_telegram_message("\n".join(lines))
+
+    # Portfolio signal al final (con su propio mensaje de pesos)
+    try:
+        from src.agent.portfolio_signal_generator import generate_portfolio_weights
+        generate_portfolio_weights(verbose=False)
+    except Exception as exc:
+        logger.error("signal-all | error portfolio signal: %s", exc)
+
+
 def cmd_backtest(args: argparse.Namespace) -> None:
     """Ejecuta el backtest con el ensemble entrenado y muestra resumen de métricas."""
     ticker = _resolve_ticker(args.ticker)
@@ -293,6 +360,14 @@ def cmd_backtest(args: argparse.Namespace) -> None:
         end_date=args.end or None,
         save_to_db=not args.no_db,
     )
+
+    import json
+    from datetime import datetime
+    from pathlib import Path
+    _bt_save = {k: v for k, v in summary.items() if k != "trades"}
+    _bt_save["saved_at"] = datetime.today().strftime("%Y-%m-%dT%H:%M:%S")
+    Path("data").mkdir(exist_ok=True)
+    Path(f"data/backtest_{ticker}.json").write_text(json.dumps(_bt_save, indent=2))
 
     w    = 60
     bd   = summary["signals_breakdown"]
@@ -407,6 +482,39 @@ def cmd_portfolio_backtest(args: argparse.Namespace) -> None:
     evaluate_portfolio_agent(agent, verbose=True)
 
 
+def cmd_portfolio_simulate(args: argparse.Namespace) -> None:
+    """Simulación del agente de portfolio G1 con capital real y comisiones."""
+    logger.info("=== MODO PORTFOLIO-SIMULATE ===")
+    from src.backtesting.portfolio_simulate import run_portfolio_simulate
+    run_portfolio_simulate(
+        start_date=args.start or None,
+        end_date=args.end or None,
+        initial_capital=args.capital,
+        commission_rate=args.commission / 100,
+        verbose=True,
+    )
+
+
+def cmd_portfolio_init_ewc(args: argparse.Namespace) -> None:
+    """
+    G2 — Computa la Fisher Information Matrix y guarda el estado EWC.
+    Ejecutar una vez tras completar train-portfolio-rl.
+    """
+    logger.info("=== MODO PORTFOLIO-INIT-EWC ===")
+    from src.rl.portfolio_continual import init_ewc
+    init_ewc(fisher_samples=args.fisher_samples or None)
+
+
+def cmd_portfolio_update(args: argparse.Namespace) -> None:
+    """
+    G2 — Actualiza el agente portfolio con datos recientes usando EWC.
+    Ejecutar diariamente tras portfolio-init-ewc.
+    """
+    logger.info("=== MODO PORTFOLIO-UPDATE ===")
+    from src.rl.portfolio_continual import daily_update
+    daily_update(verbose=True)
+
+
 def cmd_simulate(args: argparse.Namespace) -> None:
     """Simulación de portfolio con capital inicial, comisiones y log detallado de operaciones."""
     ticker = _resolve_ticker(args.ticker)
@@ -422,6 +530,14 @@ def cmd_simulate(args: argparse.Namespace) -> None:
         initial_capital=args.capital,
         commission_rate=args.commission / 100,
     )
+
+    import json
+    from datetime import datetime
+    from pathlib import Path
+    _sim_save = {k: v for k, v in summary.items() if k != "trade_log"}
+    _sim_save["saved_at"] = datetime.today().strftime("%Y-%m-%dT%H:%M:%S")
+    Path("data").mkdir(exist_ok=True)
+    Path(f"data/simulate_{ticker}.json").write_text(json.dumps(_sim_save, indent=2))
 
     w = 60
     delta = summary["final_capital"] - summary["initial_capital"]
@@ -935,8 +1051,12 @@ def cmd_schedule(args: argparse.Namespace) -> None:
     run_time      = get("scheduler", "run_time")
     check_min     = get("scheduler", "check_interval_min") or 30
     cooldown_h    = get("scheduler", "urgent_cooldown_hours") or 2
-    retrain_day   = (get("scheduler", "retrain_day")  or "saturday").lower()
-    retrain_time  = get("scheduler", "retrain_time")  or "08:00"
+    retrain_day             = (get("scheduler", "retrain_day")             or "saturday").lower()
+    retrain_time            =  get("scheduler", "retrain_time")             or "08:00"
+    portfolio_update_day    = (get("scheduler", "portfolio_update_day")    or "monday").lower()
+    portfolio_update_time   =  get("scheduler", "portfolio_update_time")   or "07:00"
+    portfolio_refresh_time  =  get("scheduler", "portfolio_refresh_time")  or "09:00"
+    portfolio_reinit_time   =  get("scheduler", "portfolio_reinit_ewc_time") or "10:30"
 
     run_times = [run_time] if isinstance(run_time, str) else list(run_time)
 
@@ -953,7 +1073,11 @@ def cmd_schedule(args: argparse.Namespace) -> None:
 
     logger.info("=== MODO SCHEDULE | ticker=%s | horas=%s ===", ticker, run_times)
     print(f"Scheduler activo — señal de {ticker} a las: {', '.join(run_times)}")
-    print(f"Monitoreo urgente: cada {check_min} min en horario de mercado (9:30–16:00 ET)")
+    print(f"Monitoreo urgente : cada {check_min} min en horario de mercado (9:30–16:00 ET)")
+    print(f"Portfolio G2 update: cada {portfolio_update_day} a las {portfolio_update_time}")
+    print(f"Refresh CSVs      : cada sábado a las {portfolio_refresh_time}")
+    print(f"Re-init EWC       : cada sábado a las {portfolio_reinit_time}")
+    print(f"Reentrenamiento   : cada {retrain_day} a las {retrain_time}")
     print("Pulsa Ctrl+C para detener.\n")
 
     _urgent: dict = {"last_signal": None, "last_ts": None}
@@ -1037,6 +1161,66 @@ def cmd_schedule(args: argparse.Namespace) -> None:
             logger.info("Alerta urgente: %s prob_up=%.1f%%", signal, prob_up * 100)
             _execute(signal, prob_up, current_price)
 
+    def _portfolio_update_job():
+        logger.info("Scheduler: portfolio-update G2 (EWC continual learning)")
+        try:
+            from src.rl.portfolio_continual import daily_update
+            result = daily_update(verbose=False)
+            logger.info(
+                "Portfolio G2 actualizado | reward=%.5f | checkpoint=%s",
+                result["episode_reward"], result["saved_path"],
+            )
+            from src.notifications.telegram_notifier import send_telegram_message
+            send_telegram_message(
+                f"🔄 <b>Portfolio G2 actualizado</b>\n\n"
+                f"📅 Fecha: {result['date']}\n"
+                f"📊 Recompensa reciente: {result['episode_reward']:+.5f}\n"
+                f"🧠 EWC loss: {result['losses']['ewc']:.4f}\n"
+                f"💾 {result['saved_path'].split('/')[-1]}"
+            )
+        except Exception as exc:
+            logger.error("Error en portfolio-update G2: %s", exc)
+
+    def _portfolio_data_refresh_job():
+        """Descarga y recalcula features de los 9 tickers del portfolio sin reentrenar modelos."""
+        from src.rl.portfolio_trainer import _get_portfolio_config
+        tickers = _get_portfolio_config()["tickers"]
+        logger.info("Scheduler: refresh CSVs portfolio (%d tickers)", len(tickers))
+        failed = []
+        for t in tickers:
+            try:
+                _download_and_process(t)
+                logger.info("Refresh OK: %s", t)
+            except Exception as exc:
+                logger.error("Refresh FAIL %s: %s", t, exc)
+                failed.append(t)
+        msg_lines = [f"📥 <b>Refresh CSVs portfolio</b>\n"]
+        msg_lines += [f"  ✅ {t}" for t in tickers if t not in failed]
+        msg_lines += [f"  ❌ {t}" for t in failed]
+        if failed:
+            msg_lines.append(f"\n⚠️ {len(failed)} ticker(s) fallaron — revisar logs")
+        try:
+            from src.notifications.telegram_notifier import send_telegram_message
+            send_telegram_message("\n".join(msg_lines))
+        except Exception:
+            pass
+
+    def _portfolio_reinit_ewc_job():
+        """Recomputa la Fisher Information Matrix con los CSVs recién actualizados."""
+        logger.info("Scheduler: re-init EWC Fisher (portfolio G2)")
+        try:
+            from src.rl.portfolio_continual import init_ewc
+            init_ewc()
+            logger.info("EWC re-inicializado correctamente")
+            from src.notifications.telegram_notifier import send_telegram_message
+            send_telegram_message(
+                "🧠 <b>EWC Fisher re-computada</b>\n\n"
+                "Los anclas EWC están sincronizadas con los modelos actuales.\n"
+                "El portfolio-update del lunes usará la Fisher actualizada."
+            )
+        except Exception as exc:
+            logger.error("Error en re-init EWC: %s", exc)
+
     def _retrain_check():
         logger.info("Scheduler: comprobando hit rate para posible reentrenamiento (%s)", ticker)
         try:
@@ -1063,6 +1247,15 @@ def cmd_schedule(args: argparse.Namespace) -> None:
 
     getattr(schedule.every(), retrain_day).at(retrain_time).do(_retrain_check)
     logger.info("Check de reentrenamiento automático: cada %s a las %s", retrain_day, retrain_time)
+
+    getattr(schedule.every(), portfolio_update_day).at(portfolio_update_time).do(_portfolio_update_job)
+    logger.info("Portfolio G2 update programado: cada %s a las %s", portfolio_update_day, portfolio_update_time)
+
+    schedule.every().saturday.at(portfolio_refresh_time).do(_portfolio_data_refresh_job)
+    logger.info("Refresh CSVs portfolio programado: cada sábado a las %s", portfolio_refresh_time)
+
+    schedule.every().saturday.at(portfolio_reinit_time).do(_portfolio_reinit_ewc_job)
+    logger.info("Re-init EWC programado: cada sábado a las %s", portfolio_reinit_time)
 
     while True:
         schedule.run_pending()
@@ -1091,6 +1284,9 @@ def build_parser() -> argparse.ArgumentParser:
     # signal
     p_signal = sub.add_parser("signal", help="Genera la señal del día")
     p_signal.add_argument("--ticker", default=None, help="Símbolo del activo (ej. AAPL)")
+
+    # signal-all
+    sub.add_parser("signal-all", help="Genera señales para los 9 tickers y envía un único Telegram")
 
     # backtest
     p_bt = sub.add_parser("backtest", help="Ejecuta el backtest histórico")
@@ -1217,6 +1413,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="Evalúa el agente Portfolio RL en el periodo test (2022+)",
     )
 
+    # portfolio-simulate  (G1/G2)
+    p_psim = sub.add_parser(
+        "portfolio-simulate",
+        help="Simulación del portfolio G1 con capital real, comisiones y log de rebalanceos",
+    )
+    p_psim.add_argument("--start",      default=None,    help="Fecha inicio YYYY-MM-DD (default: backtesting.start_date)")
+    p_psim.add_argument("--end",        default=None,    help="Fecha fin YYYY-MM-DD (default: hoy)")
+    p_psim.add_argument("--capital",    default=2000.0, type=float, help="Capital inicial en USD (default: 2000)")
+    p_psim.add_argument("--commission", default=0.25,    type=float, help="Comisión por rotación en %% (default: 0.25)")
+
+    # portfolio-init-ewc  (G2)
+    p_ewc = sub.add_parser(
+        "portfolio-init-ewc",
+        help="G2 — Computa la Fisher Information Matrix para EWC (ejecutar una vez tras G1)",
+    )
+    p_ewc.add_argument(
+        "--fisher-samples", default=None, type=int, dest="fisher_samples",
+        help="Número de muestras para estimar la FIM (default: continual_learning.fisher_samples del config)",
+    )
+
+    # portfolio-update  (G2)
+    sub.add_parser(
+        "portfolio-update",
+        help="G2 — Actualiza el agente portfolio con datos recientes usando EWC (uso diario)",
+    )
+
     # simulate
     p_sim = sub.add_parser(
         "simulate",
@@ -1243,8 +1465,12 @@ def main() -> None:
         "train-rl":                cmd_train_rl,
         "train-portfolio-rl":      cmd_train_portfolio_rl,
         "signal":                  cmd_signal,
+        "signal-all":              cmd_signal_all,
         "portfolio-signal":        cmd_portfolio_signal,
         "portfolio-backtest":      cmd_portfolio_backtest,
+        "portfolio-simulate":      cmd_portfolio_simulate,
+        "portfolio-init-ewc":      cmd_portfolio_init_ewc,
+        "portfolio-update":        cmd_portfolio_update,
         "paper-trade":             cmd_paper_trade,
         "backtest":                cmd_backtest,
         "history":                 cmd_history,

@@ -41,6 +41,8 @@ model:
   - ticker_vs_qqq
   - meta_ret_1d
   - sentiment_score
+  - gld_ret_1d
+  - gld_ret_5d
   lstm_units:
   - 192
   - 128
@@ -95,8 +97,12 @@ scheduler:
   urgent_high: 0.75
   urgent_low: 0.25
   urgent_cooldown_hours: 2
-  retrain_day: saturday   # día de la semana para el check de reentrenamiento
-  retrain_time: '08:00'   # hora Madrid — entrena durante el fin de semana sin interferir con mercado
+  retrain_day: saturday         # día de la semana para el check de reentrenamiento
+  retrain_time: '08:00'         # hora Madrid — entrena durante el fin de semana sin interferir con mercado
+  portfolio_update_day: monday   # día para portfolio-update G2 (EWC continual learning)
+  portfolio_update_time: '07:00' # hora Madrid — antes de la apertura del mercado
+  portfolio_refresh_time: '09:00'    # sábado: descarga + features de los 9 tickers (sin reentrenar)
+  portfolio_reinit_ewc_time: '10:30' # sábado: recomputa Fisher EWC tras el refresh
 sentiment:
   enabled: true
   history_cutoff_days: 30
@@ -202,9 +208,16 @@ portfolio_rl:
   gamma: 0.99
   lam: 0.95
   transaction_cost: 0.0025
-  max_single_weight: 0.40
+  max_single_weight: 0.80
   train_start: '2010-01-01'
   train_end: '2023-12-31'
   augmentation_noise: 0.003
   reward_mode: 'relative'
   sortino_lambda: 2.0
+
+continual_learning:
+  ewc_lambda: 500.0      # fuerza de regularización EWC — mayor = más protección del conocimiento G1
+  n_ppo_epochs: 5        # épocas PPO por actualización diaria
+  batch_size: 16         # batch más pequeño que en G1 (datos recientes son pocos)
+  update_window: 60      # días de trading a usar en cada actualización (~3 meses)
+  fisher_samples: 100    # muestras para estimar la Fisher Information Matrix

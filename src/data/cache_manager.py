@@ -16,6 +16,7 @@ Ubicación: data/cache/{TICKER}_ohlcv.pkl
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import pandas as pd
@@ -78,7 +79,14 @@ def get_cached_ohlcv(
                     ticker, start_date, end_backfill,
                 )
                 try:
-                    df_hist = _strip_tz(yf.Ticker(ticker).history(start=start_date, end=end_backfill))
+                    # Suprimir ERROR de yfinance para tickers con IPO posterior a start_date
+                    _yf_log = logging.getLogger("yfinance")
+                    _prev_level = _yf_log.level
+                    _yf_log.setLevel(logging.CRITICAL)
+                    try:
+                        df_hist = _strip_tz(yf.Ticker(ticker).history(start=start_date, end=end_backfill))
+                    finally:
+                        _yf_log.setLevel(_prev_level)
                     if not df_hist.empty:
                         df_cached = pd.concat([df_hist, df_cached])
                         df_cached = df_cached[~df_cached.index.duplicated(keep="last")].sort_index()
