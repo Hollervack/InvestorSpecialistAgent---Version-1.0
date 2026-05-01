@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# Reentrenamiento completo tras añadir gld_ret_1d y gld_ret_5d como features macro.
-# Tiempo estimado: 8-10 horas.
+# Reentrenamiento completo de todos los modelos.
+# Orden:
+#   1. train        — Transformer + XGBoost + meta-learner (sin RL en meta esta pasada)
+#   2. train-rl     — Agente PPO individual por ticker (36 features)
+#   3. train        — Segunda pasada: meta-learner ahora SÍ incluye el RL actualizado
+#   4. train-portfolio-rl — Portfolio RL G1
+#   5. portfolio-init-ewc — Fisher Matrix G2
+# Tiempo estimado: 14-18 horas.
 # Uso: bash retrain_all.sh | tee logs/retrain_all.log
 
 set -euo pipefail
@@ -29,10 +35,10 @@ run_step() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# PASO 1 — Tickers individuales (Transformer + XGBoost + RL)
+# PASO 1 — Transformer + XGBoost + meta-learner (sin RL todavía)
 # ─────────────────────────────────────────────────────────────────────────────
 log "═══════════════════════════════════════"
-log "PASO 1/3 — Entrenar 9 tickers individuales"
+log "PASO 1/5 — Entrenar Transformer + XGB (9 tickers)"
 log "═══════════════════════════════════════"
 echo ""
 
@@ -43,20 +49,44 @@ for ticker in "${TICKERS[@]}"; do
 done
 
 # ─────────────────────────────────────────────────────────────────────────────
-# PASO 2 — Portfolio RL (G1) — estado (9, 40, 37) en lugar de (9, 40, 35)
+# PASO 2 — Agentes RL individuales (necesitan los modelos del paso 1)
 # ─────────────────────────────────────────────────────────────────────────────
 log "═══════════════════════════════════════"
-log "PASO 2/3 — Entrenar Portfolio RL (G1)"
+log "PASO 2/5 — Entrenar agentes RL individuales (9 tickers)"
+log "═══════════════════════════════════════"
+echo ""
+
+for ticker in "${TICKERS[@]}"; do
+    run_step "train-rl $ticker" python -m src.main train-rl --ticker "$ticker"
+done
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PASO 3 — Segunda pasada: meta-learner ahora incluye el RL actualizado
+# ─────────────────────────────────────────────────────────────────────────────
+log "═══════════════════════════════════════"
+log "PASO 3/5 — Reentrenar meta-learner con RL incluido (9 tickers)"
+log "═══════════════════════════════════════"
+echo ""
+
+for ticker in "${TICKERS[@]}"; do
+    run_step "train $ticker (meta+RL)" python -m src.main train --ticker "$ticker"
+done
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PASO 4 — Portfolio RL (G1)
+# ─────────────────────────────────────────────────────────────────────────────
+log "═══════════════════════════════════════"
+log "PASO 4/5 — Entrenar Portfolio RL (G1)"
 log "═══════════════════════════════════════"
 echo ""
 
 run_step "train-portfolio-rl" python -m src.main train-portfolio-rl
 
 # ─────────────────────────────────────────────────────────────────────────────
-# PASO 3 — Fisher Information Matrix (G2 EWC) — una vez tras G1
+# PASO 5 — Fisher Information Matrix (G2 EWC)
 # ─────────────────────────────────────────────────────────────────────────────
 log "═══════════════════════════════════════"
-log "PASO 3/3 — Inicializar EWC (G2)"
+log "PASO 5/5 — Inicializar EWC (G2)"
 log "═══════════════════════════════════════"
 echo ""
 
@@ -74,5 +104,5 @@ log "Tiempo total: ${TOTAL_MIN} minutos"
 log "═══════════════════════════════════════"
 echo ""
 log "Próximos pasos:"
-log "  python -m src.main portfolio-signal   # verificar pesos del portfolio"
-log "  python -m src.main signal --ticker GOOGL  # verificar señal individual"
+log "  python -m src.main signal-all          # verificar señales con nuevos modelos"
+log "  python -m src.main portfolio-signal    # verificar pesos del portfolio"
