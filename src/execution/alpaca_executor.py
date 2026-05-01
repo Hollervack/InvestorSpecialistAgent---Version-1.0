@@ -98,9 +98,9 @@ class AlpacaExecutor:
         self._client = TradingClient(api_key, secret_key, paper=paper)
         self.paper   = paper
 
-        # Una sola venta permitida por día natural — se reinicia cada madrugada
-        self._sold_today:       bool         = False
-        self._daily_reset_date: _date | None = None
+        # Máximo una venta por ticker por día natural — se reinicia cada madrugada
+        self._sold_today:       dict[str, bool] = {}
+        self._daily_reset_date: _date | None    = None
 
         logger.info("AlpacaExecutor listo [%s]", "PAPER" if paper else "LIVE")
 
@@ -234,23 +234,23 @@ class AlpacaExecutor:
         logger.info("Orden colocada: %s", msg)
         return OrderResult(ticker, "BUY", 0, notional, str(order.id), str(order.status), False, msg)
 
-    def _consume_sell_budget(self, requested_frac: float) -> float:
+    def _consume_sell_budget(self, ticker: str, requested_frac: float) -> float:
         """
-        Permite como máximo una venta por día natural.
+        Permite como máximo una venta por ticker por día natural.
 
-        Si aún no se ha vendido hoy, devuelve requested_frac intacto y marca
-        el día como vendido. Si ya se vendió algo hoy, devuelve 0.0.
-        El flag se reinicia automáticamente cada día natural.
+        Si aún no se ha vendido ese ticker hoy, devuelve requested_frac intacto
+        y marca el ticker como vendido. Si ya se vendió, devuelve 0.0.
+        El dict se reinicia automáticamente cada día natural.
         """
         today = _date.today()
         if self._daily_reset_date != today:
-            self._sold_today       = False
+            self._sold_today       = {}
             self._daily_reset_date = today
 
-        if self._sold_today:
+        if self._sold_today.get(ticker, False):
             return 0.0
 
-        self._sold_today = True
+        self._sold_today[ticker] = True
         return requested_frac
 
     def _sell(self, ticker, signal, position, buying_power, dry_run) -> OrderResult:
@@ -263,7 +263,7 @@ class AlpacaExecutor:
             logger.info(msg)
             return OrderResult(ticker, "SKIP", 0, 0, "", "skipped", dry_run, msg)
 
-        frac = self._consume_sell_budget(_SELL_FRACTION[signal])
+        frac = self._consume_sell_budget(ticker, _SELL_FRACTION[signal])
         if frac == 0:
             msg = f"SELL omitido: ya se ejecutó una venta hoy en {ticker} — máximo una por día"
             logger.info(msg)

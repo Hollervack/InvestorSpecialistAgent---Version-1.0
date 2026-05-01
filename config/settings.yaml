@@ -97,12 +97,18 @@ scheduler:
   urgent_high: 0.75
   urgent_low: 0.25
   urgent_cooldown_hours: 2
-  retrain_day: saturday         # día de la semana para el check de reentrenamiento
-  retrain_time: '08:00'         # hora Madrid — entrena durante el fin de semana sin interferir con mercado
+  retrain_day: saturday         # día del mantenimiento semanal completo
+  retrain_time: '08:00'         # hora Madrid — un único job: retrain → CSV refresh → EWC reinit (secuencial)
+  quarterly_retrain_time: '23:00'  # viernes 23:00 Madrid — retrain_all.sh cada ~90 días (automático)
   portfolio_update_day: monday   # día para portfolio-update G2 (EWC continual learning)
   portfolio_update_time: '07:00' # hora Madrid — antes de la apertura del mercado
-  portfolio_refresh_time: '09:00'    # sábado: descarga + features de los 9 tickers (sin reentrenar)
-  portfolio_reinit_ewc_time: '10:30' # sábado: recomputa Fisher EWC tras el refresh
+  # Nota: portfolio_refresh_time y portfolio_reinit_ewc_time ya no se usan en el scheduler.
+  # El mantenimiento semanal los ejecuta en orden desde retrain_time.
+  # G3: checks intradiarios del portfolio (hora Madrid = ET+6h)
+  # 15:00 = 9:00 ET (pre-apertura)  |  18:30 = 12:30 ET (mediodía)  |  22:00 = 16:00 ET (cierre)
+  # El último check del día envía siempre el resumen completo por Telegram.
+  # Los anteriores envían Telegram sólo si hay órdenes ejecutadas.
+  portfolio_run_times: ['15:00', '18:30', '22:00']
 sentiment:
   enabled: true
   history_cutoff_days: 30
@@ -148,9 +154,10 @@ alpaca:
   secret_key: ""     # override con ALPACA_SECRET_KEY en .env o variables de entorno
   paper: true
   base_url: "https://paper-api.alpaca.markets"
-  position_size_pct: 0.20   # fracción del equity por operación base (20%)
-  max_position_pct: 0.50    # máximo 50% del equity en una sola posición
-  # política de venta: máximo una orden por día natural (ver AlpacaExecutor._consume_sell_budget)
+  position_size_pct: 0.20   # fracción del equity por operación base en modo single-ticker (20%)
+  max_position_pct: 0.50    # máximo 50% del equity en una sola posición (single-ticker)
+  hysteresis_pct: 0.05      # paper-trade-all: sólo opera si diferencia vs target > 5pp (evita micro-trades)
+  # política de venta: máximo una orden por ticker por día natural (ver AlpacaExecutor._consume_sell_budget)
 rl:
   enabled: true
   # Arquitectura Actor-Critic LSTM
@@ -180,8 +187,14 @@ rl:
   weight: 0.20
   # Función de recompensa: 'simple' o 'sortino'
   # sortino: penaliza el downside al cuadrado → menor drawdown a costa de algo de retorno
-  reward_mode: simple
+  reward_mode: sortino
   sortino_lambda: 2.0
+  # Anti-degeneracy penalties (evitan agentes siempre-largo, siempre-corto o nunca-operan)
+  # concentration_lambda: penaliza posiciones |action-0.5| > 0.3 (acción >0.8 o <0.2)
+  concentration_lambda: 0.008
+  # holding_lambda: penaliza mantenerse en la misma zona >max_holding_days días consecutivos
+  holding_lambda: 0.0002
+  max_holding_days: 20
 
 portfolio_rl:
   tickers:
