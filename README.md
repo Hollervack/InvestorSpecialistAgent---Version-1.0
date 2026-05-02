@@ -1,101 +1,81 @@
 # InvestorSpecialistAgent
 
-Sistema de análisis de inversión automatizado que combina un agente PPO de Deep Reinforcement Learning con un ensemble Transformer + XGBoost + meta-learner de stacking, 34 indicadores técnicos y sentimiento FinBERT, con alertas por Telegram.
+Sistema de inversión automatizado multi-ticker que combina un ensemble supervisado (Transformer + XGBoost + meta-learner), agentes PPO de Deep RL individuales por ticker, un Portfolio RL con Continual Learning (EWC), y ejecución automática en Alpaca con estrategia Signal Gate + Hysteresis + Conviction Scaling.
 
 ---
 
 ## Tabla de contenidos
 
 1. [Descripción general](#descripción-general)
-2. [Arquitectura](#arquitectura)
+2. [Arquitectura del sistema](#arquitectura-del-sistema)
 3. [Instalación](#instalación)
 4. [Configuración](#configuración)
 5. [Comandos CLI](#comandos-cli)
-6. [Pipeline de datos](#pipeline-de-datos)
-7. [Features del modelo](#features-del-modelo)
-8. [Modelos](#modelos)
-9. [Señales](#señales)
-10. [Backtesting y validación](#backtesting-y-validación)
-11. [Seguimiento de rendimiento](#seguimiento-de-rendimiento)
-12. [Notificaciones Telegram](#notificaciones-telegram)
-13. [Estructura del proyecto](#estructura-del-proyecto)
-14. [Dependencias](#dependencias)
+6. [Pipeline de datos y features](#pipeline-de-datos-y-features)
+7. [Modelos](#modelos)
+8. [Señales y ejecución](#señales-y-ejecución)
+9. [Scheduler automático](#scheduler-automático)
+10. [Backtesting y resultados](#backtesting-y-resultados)
+11. [Estructura del proyecto](#estructura-del-proyecto)
+12. [Dependencias](#dependencias)
 
 ---
 
 ## Descripción general
 
-InvestorSpecialistAgent analiza datos de mercado en tiempo real para generar señales de inversión diarias (COMPRA / VENDE / ESPERA) con 5 niveles de convicción. El sistema:
+InvestorSpecialistAgent opera sobre una cartera de **9 tickers** (GOOGL, AAPL, MSFT, AMZN, AVGO, NVDA, JPM, LLY, XOM) de forma completamente autónoma:
 
-- Descarga datos históricos OHLCV de Yahoo Finance
-- Calcula 34 features técnicas (RSI, Bollinger, Elliott Waves, VIX, QQQ, earnings, sentiment)
-- Entrena un ensemble Transformer-largo + XGBoost + Transformer-corto con meta-learner de stacking
-- Entrena un agente PPO de Deep RL (LSTM Actor-Critic) que aprende sizing de posición óptimo
-- Combina el ensemble supervisado (80%) con el agente RL (20%) vía meta-learner de 9 features
-- Genera probabilidades de subida/bajada en un horizonte de 3 días
-- Aplica umbral de incertidumbre epistémica (std ensemble > 0.12 → ESPERA)
-- Valida históricamente con backtest y walk-forward
-- Se reentrena automáticamente si el hit rate reciente cae por debajo del 55%
-- **Ejecuta órdenes automáticamente en Alpaca** (paper o live) con position sizing adaptativo
-- Envía alertas formateadas por Telegram — señal del día y confirmación de orden ejecutada
-
-**Resultados backtest 2022-2026 (Fase F — mejor resultado histórico):**
-hit_rate=65.4% | return=+899% | Sharpe=7.71 | max_dd=-18.2% | vs Buy&Hold +220%
+- Genera señales individuales por ticker mediante un ensemble Transformer + XGBoost + meta-learner con 36 features
+- Calcula pesos de cartera óptimos mediante un agente Portfolio RL (PPO Dirichlet, G1)
+- Adapta el Portfolio RL a condiciones recientes mediante Continual Learning con EWC (G2)
+- Ejecuta órdenes automáticamente en Alpaca con estrategia **Signal Gate + Hysteresis + Conviction Scaling** (G3)
+- Se mantiene autónomamente: checks intradiarios 3×/día, mantenimiento semanal y reentrenamiento trimestral automático
 
 ---
 
-## Arquitectura
+## Arquitectura del sistema
 
 ```
-                     ┌──────────────────────────────────────────────────┐
-                     │               ENSEMBLE SUPERVISADO                │
-  Datos históricos   │                                                    │
-  (2 años OHLCV)  →  │  Transformer-largo  (window=40, 34 feat)  MPS    │
-       +           →  │  Transformer-corto  (window=20, 34 feat)  MPS    │ → [prob_long, prob_xgb, prob_short]
-  34 indicadores  →  │  XGBoost            (último día, 34 feat)  CPU   │
-  + sentimiento   →  │                                                    │
-                     └──────────────────────────────────────────────────┘
-                                          │
-                     ┌────────────────────┘
-                     │
-                     │  ┌──────────────────────────────────────────────┐
-                     │  │           AGENTE RL (PPO)                     │
-  Datos históricos →  │  │  LSTM Actor-Critic  (hidden=128, 2 capas)   │
-  (2010-2021)      →  │  │  Distribución Beta (BetaMPS/MPS-compatible) │ → prob_rl ∈ [0, 1]
-                     │  │  Reward: position × log_ret − tc × |Δpos|   │
-                     │  └──────────────────────────────────────────────┘
-                     │                     │
-                     └──────┬──────────────┘
-                            │
-                ┌───────────▼────────────────────────┐
-                │         META-LEARNER                │
-                │  LogisticRegression stacking (9f)   │
-                │  [prob_long, prob_xgb, prob_short,  │──→ prob_final ∈ [0,1]
-                │   prob_rl, rsi, vix, ma200, vol...] │
-                └───────────┬────────────────────────┘
-                            │
-                ┌───────────▼───────────────┐
-                │       LÓGICA DE SEÑAL      │
-                │  umbral + RSI + Bollinger  │
-                │  std > 0.12 → ESPERA       │
-                └───────────┬───────────────┘
-                            │
-                ┌───────────▼───────────────┐
-                │   SQLite + Telegram alert  │
-                └───────────┬───────────────┘
-                            │
-                ┌───────────▼───────────────┐
-                │    ALPACA EXECUTOR         │
-                │  BUY notional / SELL qty   │
-                │  position sizing adaptativo│
-                └───────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│                    CAPA DE SEÑALES (por ticker)                   │
+│                                                                   │
+│  OHLCV + 36 features  →  Transformer-largo  (window=40, MPS)    │
+│  (Yahoo Finance)      →  Transformer-corto  (window=20, MPS)    │  → prob_up ∈ [0,1]
+│                       →  XGBoost            (último día, CPU)   │
+│                       →  Agente RL PPO      (window=40, MPS)    │
+│                            └→ Meta-learner stacking (9 features) │
+└──────────────────────────────────────┬──────────────────────────┘
+                                       │ prob_up × 9 tickers
+┌──────────────────────────────────────▼──────────────────────────┐
+│                   CAPA DE PORTFOLIO (G1 + G2)                     │
+│                                                                   │
+│  Estado: (9 tickers, window=40, 35 features)                     │
+│  SharedLSTM(256×2) + CrossTicker → Dirichlet policy              │  → pesos ∈ [0,1]⁹
+│  Continual Learning EWC (G2): fine-tuning diario sin catástrofe  │
+└──────────────────────────────────────┬──────────────────────────┘
+                                       │ target_weight[ticker]
+┌──────────────────────────────────────▼──────────────────────────┐
+│                   CAPA DE EJECUCIÓN (G3)                          │
+│                                                                   │
+│  Signal Gate: ESPERA → no operar                                 │
+│  Hysteresis (5%): |actual − target| > 5pp para operar           │  → orden Alpaca
+│  Conviction Scaling: position_size = weight × f(prob_up)        │
+│  _sold_today por ticker: máx 1 venta/ticker/día                  │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
-**Transformer** (PyTorch, MPS) aprende patrones temporales con atención multi-cabeza.  
-**XGBoost** aprende interacciones no lineales sobre las features del día más reciente.  
-**Agente PPO** (LSTM Actor-Critic, MPS) aprende sizing de posición [0,1] directamente del mercado, entrenado con datos independientes 2010-2021.  
-**Meta-learner** (stacking, 9 features) aprende cuándo confiar en cada componente según el régimen de mercado. Incluye `prob_rl` como novena feature. Fallback a pesos fijos [0.30, 0.55, 0.15] si no existe modelo entrenado.  
-**Gating automático**: un Transformer se excluye del ensemble si su val_acc < 50.5%.
+### Conviction Scaling
+
+```
+f(prob_up) = max(0.30, min(1.0, 0.30 + (prob_up − 0.50) × 2.0))
+
+prob_up 0.50 → 0.30 × target  (mínimo operativo)
+prob_up 0.65 → 0.60 × target
+prob_up 0.75 → 0.80 × target
+prob_up 0.85 → 1.00 × target  (posición completa)
+```
+
+Las ventas no se escalan — si hay señal de venta, se ejecuta al tamaño completo.
 
 ---
 
@@ -108,515 +88,370 @@ cd InvestorSpecialistAgent
 
 # 2. Crear entorno virtual
 python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+source venv/bin/activate        # Windows: venv\Scripts\activate
 
-# 3. Instalar PyTorch (VPS CPU / macOS MPS)
+# 3. Instalar PyTorch
 # CPU (VPS Linux):
 pip install torch --index-url https://download.pytorch.org/whl/cpu
-# macOS con Apple Silicon (MPS):
+# macOS Apple Silicon (MPS):
 pip install torch
 
-# 4. Instalar el resto de dependencias
+# 4. Resto de dependencias
 pip install -r requirements.txt
 
-# 5. Configurar variables de entorno
+# 5. Variables de entorno
 cp .env.example .env
-# Editar .env con tus credenciales de Telegram
+# Editar .env con credenciales de Telegram y Alpaca
 ```
 
-### Variables de entorno (.env)
+### Variables de entorno (`.env`)
 
 ```env
+# Telegram — obligatorio para notificaciones
 TELEGRAM_BOT_TOKEN=<token de tu bot>
 TELEGRAM_CHAT_ID=<tu chat id>
 
-# Alpaca paper trading (opcional — sin estas claves el sistema solo genera señales)
+# Alpaca — necesario para G3 (ejecución de órdenes)
 ALPACA_API_KEY=PKxxxxxxxxxxxxxxxxxx
 ALPACA_SECRET_KEY=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-Las claves de Alpaca se obtienen en el dashboard de `alpaca.markets` → Paper Trading → API Keys. El `.env` está en `.gitignore` — las claves nunca se suben al repositorio.
+Las claves de Alpaca se obtienen en `alpaca.markets` → Paper Trading → API Keys.
 
 ---
 
 ## Configuración
 
-Todos los parámetros del sistema viven en `config/settings.yaml`.
+Todos los parámetros viven en `config/settings.yaml`. Las secciones principales:
 
 ```yaml
-data:
-  ticker: GOOGL
-  start_date: "2012-01-01"
-  period_live: "2y"
-
 model:
-  window: 40                    # Lookback Transformer-largo
-  window_short: 20              # Lookback Transformer-corto
-  train_split: 0.8
-  target_horizon: 3             # Días a futuro para el target
-  target_min_pct: 0.01
-  ensemble_weights: [0.30, 0.55, 0.15]   # Fallback si no hay meta-learner
-
-transformer:
-  d_model: 32
-  n_heads: 4
-  n_layers: 2
-  d_ff: 64
-  learning_rate: 0.0005
-  n_ensemble_seeds: 1
+  window: 40                        # lookback Transformer-largo
+  target_horizon: 3                 # días a futuro para el target
+  features: [Close, Volume, RSI, …] # lista de las 36 features
 
 signals:
-  lstm_threshold: 0.60          # Prob ≥ 0.60 → COMPRA / ≤ 0.40 → VENDE
-  strong_threshold: 0.70        # Prob ≥ 0.70 → COMPRA_FUERTE / ≤ 0.30 → VENDE_FUERTE
-  uncertainty_threshold: 0.12   # std ensemble > 0.12 → ESPERA
-
-rl:
-  enabled: true
-  hidden_size: 128              # Unidades LSTM del Actor-Critic
-  lstm_layers: 2
-  clip_eps: 0.2                 # PPO clipping
-  value_coef: 0.5
-  entropy_coef: 0.01
-  learning_rate: 0.0003
-  ppo_epochs: 4
-  gamma: 0.99
-  lam: 0.95                     # GAE-λ
-  n_epochs: 1000                # Épocas de entrenamiento PPO
-  episode_len: 252              # Pasos por episodio (≈1 año mercado)
-  transaction_cost: 0.0025
-  train_start: "2010-01-01"     # Datos exclusivos del agente RL
-  train_end: "2021-12-31"
-  weight: 0.20                  # Peso del RL en el blend (20%)
-  reward_mode: simple           # 'simple' o 'sortino'
-  sortino_lambda: 2.0
+  lstm_threshold: 0.60              # prob ≥ 0.60 → COMPRA
+  strong_threshold: 0.70            # prob ≥ 0.70 → COMPRA_FUERTE
+  uncertainty_threshold: 0.12       # std > 0.12 → ESPERA
 
 alpaca:
-  paper: true                   # false para cuenta live
-  position_size_pct: 0.20       # 20% del equity por operación base
-  max_position_pct: 0.50        # máximo 50% del equity en una posición
+  paper: true                       # false para cuenta live
+  position_size_pct: 0.20           # fracción base single-ticker
+  max_position_pct: 0.50            # máximo single-ticker
+  hysteresis_pct: 0.05              # banda de hysteresis portfolio (5%)
+
+portfolio_rl:
+  tickers: [GOOGL, AAPL, MSFT, AMZN, AVGO, NVDA, JPM, LLY, XOM]
+  window: 40
+  max_single_weight: 0.80           # cap máximo por ticker
+
+continual_learning:
+  ewc_lambda: 500                   # peso de la penalización EWC
+  n_ppo_epochs: 5
+  update_window: 60                 # días de datos recientes para update
 
 scheduler:
-  run_time: "15:00"
-  timezone: "Europe/Madrid"
+  run_time: '15:00'                 # hora Madrid (single-ticker mode)
+  portfolio_run_times: ['15:00', '18:30', '22:00']  # Madrid = 9:00/12:30/16:00 ET
+  retrain_day: saturday
+  retrain_time: '08:00'             # inicio mantenimiento semanal
+  portfolio_update_day: monday
+  portfolio_update_time: '07:00'    # EWC update semanal
+  quarterly_retrain_time: '23:00'   # retrain_all.sh cada ~90 días (viernes)
 ```
 
 ---
 
 ## Comandos CLI
 
-Todos los comandos se ejecutan con `python -m src.main <comando> [opciones]`.
+Todos con `python -m src.main <comando> [opciones]`.
 
-### `train` — Entrenar el ensemble supervisado
+### Entrenamiento individual por ticker
 
 ```bash
+# Ensemble supervisado (Transformer + XGBoost + meta-learner)
+python -m src.main train --ticker GOOGL
+
+# Agente RL individual (PPO LSTM Actor-Critic)
+python -m src.main train-rl --ticker GOOGL [--epochs 500] [--no-eval] [--quiet]
+
+# Re-entrenar meta-learner con prob_rl actualizado (segunda pasada)
 python -m src.main train --ticker GOOGL
 ```
 
-Descarga datos, calcula 34 indicadores, entrena Transformer-largo + XGBoost + Transformer-corto y meta-learner de stacking (9 features si hay agente RL entrenado, 8 si no). Guarda los modelos con timestamp.
-
-**Salida:**
-- `src/models/GOOGL_transformer_long_s0_{ts}.pt` + `_config.json`
-- `src/models/GOOGL_transformer_short_s0_{ts}.pt` + `_config.json`
-- `src/models/GOOGL_xgb_{ts}.pkl`
-- `src/models/GOOGL_meta_learner_{ts}.pkl`
-
----
-
-### `train-rl` — Entrenar el agente PPO de RL
+### Entrenamiento del portfolio (G1 / G2)
 
 ```bash
-python -m src.main train-rl --ticker GOOGL
-python -m src.main train-rl --ticker GOOGL --epochs 500
-python -m src.main train-rl --ticker GOOGL --no-eval --quiet
+# Portfolio RL — SharedLSTM + Dirichlet (9 tickers)
+python -m src.main train-portfolio-rl [--epochs 3000] [--no-eval]
+
+# Inicializar Fisher EWC — una vez tras train-portfolio-rl
+python -m src.main portfolio-init-ewc [--fisher-samples 100]
+
+# Update diario EWC — fine-tuning con datos recientes
+python -m src.main portfolio-update
 ```
 
-Entrena el agente LSTM Actor-Critic con PPO sobre datos 2010-2021 (separados del test supervisado). Incluye **champion protection**: el nuevo agente solo reemplaza al campeón actual si su Sortino ratio en el test set es superior.
-
-Tras entrenar el agente RL, re-ejecutar `train` para actualizar el meta-learner con `prob_rl` como novena feature.
-
-| Opción | Descripción | Default |
-|--------|-------------|---------|
-| `--epochs` | Épocas de entrenamiento | Valor de `settings.yaml` (1000) |
-| `--no-eval` | Omitir evaluación en test set | False |
-| `--quiet` | Suprimir output de progreso | False |
-
-**Salida:**
-- `src/models/GOOGL_rl_{ts}.pt`
-
----
-
-### `signal` — Generar la señal del día
+### Señales
 
 ```bash
+# Señal individual
 python -m src.main signal --ticker GOOGL
+
+# Señales los 9 tickers + pesos portfolio → 1 Telegram
+python -m src.main signal-all
+
+# Pesos de cartera del agente Portfolio RL
+python -m src.main portfolio-signal
 ```
 
-Descarga datos frescos, carga los modelos más recientes (Transformer + XGBoost + RL + meta-learner), genera la predicción del ensemble y envía el resultado por Telegram. Evalúa señales pendientes del historial antes de generar la nueva.
-
----
-
-### `backtest` — Validación histórica
+### Paper trading (G3)
 
 ```bash
-python -m src.main backtest --ticker GOOGL --start 2022-01-01
+# Multi-ticker: Signal Gate + Hysteresis + Conviction Scaling
+python -m src.main paper-trade-all              # ejecuta en Alpaca paper
+python -m src.main paper-trade-all --dry-run   # simula sin operar
+
+# Single-ticker (legado)
+python -m src.main paper-trade --ticker GOOGL [--dry-run]
 ```
 
-Simula el sistema completo (ensemble + RL + meta-learner) sobre datos históricos.
-
-Métricas reportadas: hit rate, retorno acumulado, Sharpe ratio, máximo drawdown, benchmark buy-and-hold.
-
-| Opción | Descripción |
-|--------|-------------|
-| `--start` | Fecha inicio (YYYY-MM-DD) |
-| `--end` | Fecha fin (YYYY-MM-DD, default: hoy) |
-| `--no-db` | No guardar en base de datos |
-
----
-
-### `simulate` — Paper trading
+### Backtesting y validación
 
 ```bash
-python -m src.main simulate --ticker GOOGL --start 2024-01-01
+python -m src.main backtest --ticker GOOGL [--start 2022-01-01] [--end 2025-12-31]
+python -m src.main walkforward --ticker GOOGL [--step quarterly]
+python -m src.main simulate --ticker GOOGL [--start 2024-01-01] [--capital 2000]
+python -m src.main portfolio-backtest          # backtest agente Portfolio RL
+python -m src.main portfolio-simulate [--start 2024-01-01] [--capital 2000]
 ```
 
-Simula paper trading sobre datos históricos siguiendo las señales del ensemble completo.
-
----
-
-### `walkforward` — Validación walk-forward
+### Scheduler autónomo
 
 ```bash
-python -m src.main walkforward --ticker GOOGL --step quarterly --min-train 500
-```
+# Modo portfolio G3 — 3 checks/día + mantenimiento semanal + retrain trimestral
+python -m src.main schedule
 
-Entrena y evalúa el ensemble secuencialmente sin data leakage.
-
-| Opción | Descripción | Default |
-|--------|-------------|---------|
-| `--step` | `monthly` (21d), `quarterly` (63d), `weekly` o nº días | `quarterly` |
-| `--min-train` | Barras mínimas de entrenamiento inicial | 500 |
-
----
-
-### `tune` — Optimización bayesiana (Optuna)
-
-```bash
-python -m src.main tune --ticker GOOGL --trials 50 --mode both
-```
-
-Búsqueda bayesiana de hiperparámetros. Escribe los mejores parámetros en `config/settings.yaml`.
-
-| Opción | Descripción | Default |
-|--------|-------------|---------|
-| `--trials` | Trials por modelo | 30 |
-| `--mode` | `lstm`, `xgboost` o `both` | `both` |
-
----
-
-### `build-sentiment` — Construir caché de sentimiento
-
-```bash
-python -m src.main build-sentiment --ticker GOOGL
-```
-
-Descarga y procesa titulares históricos con FinBERT. Guarda las puntuaciones en SQLite.
-
----
-
-### `shap` — Importancia de features
-
-```bash
-python -m src.main shap --ticker GOOGL --top 20
-```
-
-Valores SHAP exactos (TreeExplainer) sobre el modelo XGBoost.
-
----
-
-### `performance` — Rendimiento de señales en producción
-
-```bash
-python -m src.main performance --ticker GOOGL
-```
-
-Evalúa señales cuyo horizonte ya venció, descarga el precio real y actualiza la base de datos.
-
----
-
-### `history` — Historial de señales
-
-```bash
-python -m src.main history --ticker GOOGL --limit 20
-```
-
----
-
-### `paper-trade` — Ejecutar señal en Alpaca ahora mismo
-
-```bash
-python -m src.main paper-trade --ticker GOOGL
-python -m src.main paper-trade --ticker GOOGL --dry-run   # simula sin operar
-```
-
-Genera la señal del día y la ejecuta inmediatamente en Alpaca (paper o live según configuración). Muestra estado de cuenta y posición actual antes de operar. Envía dos notificaciones Telegram: señal del día + confirmación de orden.
-
-**Position sizing:**
-
-| Señal | Acción | Importe |
-|-------|--------|---------|
-| COMPRA_FUERTE | BUY | 30% del equity |
-| COMPRA | BUY | 20% del equity |
-| VENDE | SELL parcial | 50% de la posición abierta |
-| VENDE_FUERTE | SELL total | Cierra toda la posición |
-| ESPERA | SKIP | No opera |
-
-Requiere `ALPACA_API_KEY` y `ALPACA_SECRET_KEY` en `.env`.
-
----
-
-### `schedule` — Ejecución automática diaria
-
-```bash
+# Modo single-ticker (legado) — con check urgente cada 30 min
 python -m src.main schedule --ticker GOOGL
 ```
 
-Modo autónomo completo: genera señal y coloca orden en Alpaca de forma automática. Si no hay credenciales Alpaca, funciona en modo solo-señales sin cambios.
+### Utilidades
 
-| Job | Cuándo | Acción |
-|-----|--------|--------|
-| Señal diaria | 15:00 (configurable) | Genera señal → coloca orden → notifica Telegram |
-| Check urgente | Cada 30 min en horario de mercado | Si prob > 0.75 o < 0.25 → orden inmediata |
-| Reentrenamiento | Cada lunes 16:00 | Si hit_rate < 55% en últimas 30 señales → reentrenar |
+```bash
+python -m src.main performance --ticker GOOGL  # hit rate en producción
+python -m src.main history --ticker GOOGL [--limit 20]
+python -m src.main shap --ticker GOOGL [--top 20]
+python -m src.main tune --ticker GOOGL [--trials 50] [--mode both]
+python -m src.main build-sentiment --ticker GOOGL
+```
+
+### Reentrenamiento completo
+
+```bash
+# 5 pasos secuenciales, 14-18h. Incluye RL individual + Portfolio RL + EWC.
+bash retrain_all.sh | tee logs/retrain_all.log
+```
 
 ---
 
-## Pipeline de datos
+## Pipeline de datos y features
 
 ```
 yfinance.history(period="2y")
-        │
-        ▼
-[Open, High, Low, Close, Volume]
-        │
-        ▼
-calculate_all_indicators()
-        ├── RSI (14)
-        ├── Bollinger Bands (20, 2σ) + MA20
-        ├── Elliott Waves: ZigZag + Fibonacci
-        ├── Contexto de mercado: SPX, VIX, QQQ
-        ├── Momentum: MACD, ATR, ADX, DI+/−
-        ├── Régimen: MA50, MA200, volatilidad realizada
-        ├── Earnings: días al próximo reporte
-        └── Sentimiento: FinBERT score (caché SQLite)
-        │
-        ▼
-per-window MinMaxScaler → ventanas deslizantes (40 / 20 días)
-        │
-        ▼
-X: (n_samples, window, 34)   y: binario (subida ≥ 1% en 3 días)
-        │
-        ├──→ Transformer-largo training  (window=40)
-        ├──→ Transformer-corto training  (window=20)
-        ├──→ XGBoost training (última fila de cada ventana)
-        └──→ Meta-learner training (test set, stacking, 9 features con prob_rl)
+    │
+    ▼
+[Open, High, Low, Close, Volume]  →  calculate_all_indicators()
+    │
+    ├── Precio y volumen        : Close, Volume
+    ├── Indicadores clásicos    : RSI(14), BB_upper, BB_lower, MA20
+    ├── Elliott Wave — ZigZag   : zz_trend, zz_swing_pct
+    ├── Elliott Wave — Fibonacci: fib_dist_236/382/500/618/786, fib_nearest
+    ├── Elliott Wave — Posición : wave_maturity, correction_depth, impulse_strength
+    ├── Contexto de mercado     : spx_ret_5d, vix, vix_ret_1d, googl_vs_spx, qqq_ret_1d
+    ├── Macro (GLD)             : gld_ret_1d, gld_ret_5d          ← añadido G0
+    ├── Momentum                : macd, macd_signal, atr_pct, adx, di_plus, di_minus
+    ├── Régimen                 : price_vs_ma200, ma50_vs_ma200, ma50_slope,
+    │                             year_position, realized_vol
+    ├── Earnings                : days_to_earnings
+    ├── Sector                  : ticker_vs_qqq, meta_ret_1d
+    └── Sentimiento             : sentiment_score (FinBERT, caché SQLite)
+    │
+    ▼
+36 features totales  →  per-window MinMaxScaler  →  ventanas (40 / 20 días)
+    │
+    ├──→ Transformer-largo  (batch, 40, 36)
+    ├──→ Transformer-corto  (batch, 20, 36)
+    ├──→ XGBoost            (batch, 36)   — última fila
+    └──→ Agente RL          (batch, 40, 36)
 ```
-
-El escalado es **por ventana** (per-window MinMaxScaler), idéntico entre training e inferencia. El agente RL usa datos independientes 2010-2021 (sin solapamiento con el test set supervisado 2022+).
-
----
-
-## Features del modelo
-
-El modelo utiliza **34 features** organizadas en 9 grupos:
-
-| Grupo | Features |
-|-------|----------|
-| **Precio y volumen** | Close, Volume |
-| **Indicadores clásicos** | RSI, BB_upper, BB_lower, MA20 |
-| **Elliott Wave — ZigZag** | zz_trend, zz_swing_pct |
-| **Elliott Wave — Fibonacci** | fib_dist_382, fib_dist_500, fib_dist_618, fib_nearest |
-| **Elliott Wave — Posición** | wave_maturity, correction_depth, impulse_strength |
-| **Contexto de mercado** | spx_ret_5d, vix, vix_ret_1d, googl_vs_spx, qqq_ret_1d |
-| **Momentum y volatilidad** | macd, macd_signal, atr_pct, adx, di_plus, di_minus |
-| **Régimen de mercado** | price_vs_ma200, ma50_vs_ma200, ma50_slope, year_position, realized_vol |
-| **Earnings** | days_to_earnings |
-| **Sector** | ticker_vs_qqq, meta_ret_1d |
-| **Sentimiento** | sentiment_score |
-
-QQQ (desde 1999) reemplaza a XLC (desde 2018) para mayor historia. TNX excluido por ser no estacionario.
 
 ---
 
 ## Modelos
 
-### Transformer (PyTorch, MPS)
-
-Dos instancias: largo (window=40) y corto (window=20).
+### Transformer (largo y corto)
 
 ```
-Input (batch, window, 34)
-  → Linear projection → d_model=32
-  → Positional Encoding
+Input (batch, window, 36)
+  → Linear(36, d_model=32) → Positional Encoding
   → TransformerEncoder (n_layers=2, n_heads=4, d_ff=64)
-  → Last token → Dense(1, sigmoid)   ← prob_up ∈ [0, 1]
+  → Last token → Dense(1, sigmoid)  →  prob_up ∈ [0, 1]
 ```
 
-- Optimizador: Adam (lr=0.0005, weight_decay=0.0001)
-- Loss: binary_crossentropy
-- Early stopping: patience=20 sobre val_loss
-- Gating: excluido del ensemble si val_acc < 50.5%
-- Dispositivo: MPS (Apple Silicon), CUDA o CPU
-- Persistencia: `src/models/{TICKER}_transformer_{long|short}_s0_{ts}.pt` + `_config.json`
+Optimizador Adam (lr=5e-4, wd=1e-4). Early stopping patience=20. Gating automático: excluido si val_acc < 50.5%. Dispositivo: MPS / CUDA / CPU.
 
 ### XGBoost
 
-Clasificador binario sobre las features del **último día** de la ventana:
-
 ```
-Input (batch, 34)
-  → XGBClassifier
-      n_estimators=450, max_depth=3, learning_rate=0.08589
-      subsample=0.7, colsample_bytree=0.6
-  → prob_up ∈ [0, 1]
+Input (batch, 36)  →  XGBClassifier  →  prob_up ∈ [0, 1]
+n_estimators=450, max_depth=3, lr=0.086, subsample=0.7
 ```
 
-- Persistencia: `src/models/{TICKER}_xgb_{ts}.pkl`
-
-### Agente PPO — LSTM Actor-Critic (PyTorch, MPS)
-
-Agente de Deep Reinforcement Learning entrenado con PPO (Proximal Policy Optimization) sobre datos 2010-2021:
+### Agente RL individual (PPO LSTM Actor-Critic)
 
 ```
-State: (window=40, 34 features) — per-window MinMaxScaler, idéntico al Transformer
+State: (window=40, 36 features) — datos 2010-2021 (independientes del test)
 
-LSTM Actor-Critic:
-  Input (batch, window, 34)
-  → LSTM (hidden=128, layers=2)
-  → Last hidden state
-      ├── Actor:  Linear → Tanh → Linear(2) → softplus+1 → Beta(α, β)
-      │           acción ∈ [0,1] = fracción de cartera en largo
-      └── Critic: Linear → Tanh → Linear(1) → V(s)
+LSTM (hidden=128, layers=2)  →  last hidden state
+  ├── Actor:  Linear → Tanh → Linear(2) → softplus+1 → Beta(α, β)
+  │           acción ∈ [0,1] = fracción en largo
+  └── Critic: Linear → Tanh → Linear(1) → V(s)
 
-Reward (simple): position × log_return_{t→t+3} − 0.0025 × |Δposition|
-GAE-λ: λ=0.95, γ=0.99
-PPO: clip_eps=0.2, ppo_epochs=4, mini-batches
+Reward: position × log_return − 0.0025 × |Δposition|
+GAE-λ=0.95, γ=0.99, PPO clip_eps=0.2, 4 epochs/update
 ```
 
-**BetaMPS**: distribución Beta compatible con Apple MPS usando Kumaraswamy sampling (evita `aten::_sample_dirichlet`, no implementado en MPS). Los cálculos de `log_prob` y `entropy` son exactos Beta.
+**BetaMPS**: distribución Beta compatible con Apple MPS usando Kumaraswamy sampling.  
+**Champion protection**: el nuevo agente solo reemplaza al campeón si su Sortino en test es superior.  
+**Compatibilidad de features**: si el checkpoint tiene diferente `n_features`, se descarta automáticamente.
 
-**Champion protection**: tras cada entrenamiento, el nuevo agente se evalúa en el test set (2022+) y solo reemplaza al campeón si su Sortino ratio es superior.
-
-- Dispositivo: MPS (Apple Silicon), CUDA o CPU
-- Persistencia: `src/models/{TICKER}_rl_{ts}.pt`
-
-### Meta-learner (stacking, 9 features)
-
-LogisticRegression entrenada sobre el test set con las predicciones de todos los componentes:
+### Meta-learner (stacking)
 
 ```
-Meta-features (9):
-  [prob_long, prob_xgb, prob_short, prob_rl,
-   rsi, vix, price_vs_ma200, ma50_vs_ma200, realized_vol]
-  → LogisticRegression (C=1.0)
-  → prob_final ∈ [0, 1]
+Meta-features (9): [prob_long, prob_xgb, prob_short, prob_rl,
+                    rsi, vix, price_vs_ma200, ma50_vs_ma200, realized_vol]
+  →  LogisticRegression (C=1.0)  →  prob_final ∈ [0, 1]
 ```
 
-Aprende cuándo confiar en cada componente según el régimen de mercado. `prob_rl` es la novena feature (añadida en Fase F) — backward compatible: si el modelo tiene 8 features, ignora `prob_rl` automáticamente. Fallback a pesos fijos [0.30, 0.55, 0.15] si no existe.
+Fallback a pesos fijos [0.30, 0.55, 0.15] si no existe modelo. Backward-compatible con 8 features (sin prob_rl).
 
-- Persistencia: `src/models/{TICKER}_meta_learner_{ts}.pkl`
+### Portfolio RL — G1 (Dirichlet policy)
+
+```
+Estado: (9 tickers, window=40, 35 features) = 34 features mercado + 1 prob_up
+
+SharedLSTM(256×2) → CrossTickerAttention → Dirichlet policy
+  → pesos ∈ [0,1]⁹, suma=1, cap máximo por ticker=80%
+
+Training: 2010-2023  |  Test: 2024-2026
+Resultado test: Retorno +62.87%, Sharpe 1.421, Sortino 1.760, Max DD -18.98%
+```
+
+### Continual Learning EWC — G2
+
+Evita el olvido catastrófico en el fine-tuning diario del Portfolio RL:
+
+```
+L_total = L_PPO + (λ/2) × Σ F_i × (θ_i − θ*_i)²
+
+F_i = Fisher Information Matrix (ancla)
+θ*_i = pesos del modelo entrenado en G1
+λ = ewc_lambda (default: 500)
+```
 
 ---
 
-## Señales
+## Señales y ejecución
+
+### Niveles de señal
 
 | Señal | Condición |
 |-------|-----------|
 | COMPRA_FUERTE | prob_final ≥ 0.70 y RSI < 70 |
 | COMPRA | prob_final ≥ 0.60 y RSI < 70 |
-| ESPERA | prob_final entre 0.40–0.60, o std ensemble > 0.12 |
+| ESPERA | prob entre 0.40–0.60 o std ensemble > 0.12 |
 | VENDE | prob_down ≥ 0.60 y RSI > 30 |
 | VENDE_FUERTE | prob_down ≥ 0.70 y RSI > 30 |
 
-Fallbacks por Bollinger: precio en banda inferior → COMPRA; banda superior → VENDE.
+Fallback Bollinger: precio < BB_lower → COMPRA; precio > BB_upper → VENDE.
 
-### Ejemplo de alerta Telegram
+### Estrategia de ejecución multi-ticker (G3)
+
+Para cada ticker en cada check intradiario:
 
 ```
-📊 GOOGL — Señal del día
+1. Obtener peso target del Portfolio RL (ej. XOM=40%)
+2. Obtener señal individual (COMPRA / VENDE / ESPERA)
+3. Calcular posición actual (% del equity)
 
-💰 Precio actual:           $175.40
-📈 Prob. +1% en 3d:        72%
-📊 RSI:                     58.3
-📉 Confianza: [███████░░░]
-😊 Sentimiento:              +0.61 (positivo)
-⚖️  Put/Call ratio: 0.91 — mercado neutral
-📅 Earnings en: 8d
+BUY:  señal alcista  AND  actual < target − hysteresis(5%)
+      → order_size = target × conviction(prob_up)
 
-🎯 Señal: COMPRA_FUERTE
-📝 Alta convicción alcista (72%) — RSI no sobrecomprado
+SELL: VENDE_FUERTE → siempre ejecuta
+      VENDE → solo si actual > target + hysteresis(5%)
+
+ESPERA → sin operación (mantener posición)
 ```
+
+Límite: máximo **1 venta por ticker por día natural**.
 
 ---
 
-## Backtesting y validación
+## Scheduler automático
 
-### Backtest histórico
+El sistema es completamente autónomo. Arrancar con:
 
-Simula el sistema completo (Transformer + XGBoost + RL + meta-learner) sobre datos pasados.
-
-Métricas reportadas:
-- **Hit rate**: % de señales accionables correctas (excluye ESPERA)
-- **Retorno acumulado** y retorno medio por operación
-- **Sharpe ratio** (anualizado, rf=0)
-- **Máximo drawdown**
-- **Benchmark** buy-and-hold del período
-
-**Resultados por fase:**
-
-| Fase | Hit rate | Retorno | Sharpe | Max DD |
-|------|----------|---------|--------|--------|
-| D — sin meta-learner | 63.2% | +574% | 5.60 | -24.1% |
-| E — meta-learner 8f | 64.1% | +551% | 5.42 | -22.5% |
-| F — RL + meta-learner 9f (1000 épocas) | **65.4%** | **+899%** | **7.71** | **-18.2%** |
-| Buy & Hold 2022-2026 | — | +220% | — | — |
-
-### Walk-forward validation
-
-Valida el ensemble en condiciones realistas sin data leakage:
-
+```bash
+python -m src.main schedule        # modo portfolio G3 (recomendado)
 ```
-|─── train (500 días) ───|── test (63d) ──|
-                          |─── train ───────────|── test ──|
-                                                 |─── train ──────────────|── test ──|
-```
+
+### Calendario de ejecución
+
+| Cuándo | Tarea |
+|--------|-------|
+| 15:00 Madrid (9:00 ET) | paper-trade-all — check apertura |
+| 18:30 Madrid (12:30 ET) | paper-trade-all — check mediodía |
+| **22:00 Madrid (16:00 ET)** | **paper-trade-all — check cierre + Telegram resumen diario** |
+| Lunes 07:00 Madrid | EWC portfolio-update (fine-tuning semanal) |
+| Sábado 08:00 Madrid | Mantenimiento semanal secuencial: |
+| | &nbsp;&nbsp;1. Hit rate check 9 tickers → retrain si < 55% |
+| | &nbsp;&nbsp;2. Refresh CSVs (datos frescos) |
+| | &nbsp;&nbsp;3. Re-init Fisher EWC |
+| Viernes 23:00 Madrid | Check trimestral: si han pasado ≥85 días → `retrain_all.sh` completo (14-18h) |
+
+**Telegram inteligente**: los checks de 15:00 y 18:30 solo envían mensaje si hay órdenes ejecutadas. El de 22:00 siempre envía el resumen del día.
+
+**Lock trimestral**: cuando el retrain trimestral está en curso, el mantenimiento del sábado se omite automáticamente para evitar solapamientos en el VPS.
 
 ---
 
-## Seguimiento de rendimiento
+## Backtesting y resultados
 
-Las señales en producción se evalúan automáticamente pasado el `target_horizon` (3 días):
+### Ensemble individual (test 2022-2026)
 
-1. `signal` guarda cada señal en SQLite con `outcome_correct = NULL`
-2. En la siguiente ejecución, `evaluate_pending_signals()` descarga el precio real
-3. Calcula si la señal fue correcta y actualiza `outcome_correct ∈ {0, 1}`
-4. `performance` agrega los resultados por tipo de señal
-5. Si hit_rate reciente < 55% en las últimas 30 señales → reentrenamiento automático + notificación Telegram (cada lunes 16:00)
+| Ticker | Hit rate | Retorno | Sharpe | Max DD | vs B&H |
+|--------|----------|---------|--------|--------|--------|
+| GOOGL | 65.4% | +899% | 7.71 | -18.2% | +679pp |
+| AAPL | 65.7% | +564% | 6.40 | -28.4% | +471pp |
+| MSFT | 62.6% | +75% | 2.05 | -24.3% | +8pp |
+| AMZN | 68.0% | +368% | 3.03 | -40.3% | +234pp |
+| AVGO | 68.2% | +608% | 3.62 | -57.4% | — |
+| NVDA | 78.5% | +249% | 6.48 | -17.2% | — |
+| JPM | 62.7% | +378% | 5.30 | -15.1% | +206pp |
+| LLY | 67.3% | +392% | 4.31 | -33.9% | +189pp |
+| XOM | 62.3% | +270% | 4.20 | -11.6% | +195pp |
 
-**Criterio de acierto:**
-- COMPRA / COMPRA_FUERTE: correcto si retorno ≥ +1% en 3 días
-- VENDE / VENDE_FUERTE: correcto si retorno < +1% en 3 días
-- ESPERA: no evaluado
+### Portfolio RL G1 (test 2024-2026)
 
----
-
-## Notificaciones Telegram
-
-1. Habla con [@BotFather](https://t.me/BotFather) en Telegram
-2. Ejecuta `/newbot` y sigue las instrucciones
-3. Copia el token y añádelo a `.env` como `TELEGRAM_BOT_TOKEN`
-4. Inicia una conversación con tu bot
-5. Obtén tu `chat_id` con: `https://api.telegram.org/bot<TOKEN>/getUpdates`
-6. Añádelo a `.env` como `TELEGRAM_CHAT_ID`
+| Métrica | Valor |
+|---------|-------|
+| Retorno | +62.87% |
+| vs equal-weight B&H | +68.33% |
+| Sharpe | 1.421 |
+| Sortino | 1.760 |
+| Max DD | -18.98% |
 
 ---
 
@@ -625,63 +460,79 @@ Las señales en producción se evalúan automáticamente pasado el `target_horiz
 ```
 InvestorSpecialistAgent/
 ├── config/
-│   └── settings.yaml                  # Configuración centralizada
+│   └── settings.yaml                      # Configuración centralizada
 ├── data/
-│   ├── raw/                           # CSV con datos OHLCV descargados
-│   ├── processed/                     # CSV con los 34 indicadores calculados
-│   └── signals.db                     # SQLite: señales, sentimiento y performance
+│   ├── raw/                               # CSVs OHLCV descargados
+│   ├── processed/                         # CSVs con 36 indicadores
+│   ├── signals.db                         # SQLite: señales + performance
+│   ├── .last_quarterly_retrain            # Fecha del último retrain trimestral
+│   └── .retrain_in_progress               # Lock durante retrain trimestral
 ├── logs/
 │   └── agent.log
 ├── src/
-│   ├── main.py                        # CLI — punto de entrada
+│   ├── main.py                            # CLI — punto de entrada
 │   ├── agent/
-│   │   └── signal_generator.py        # Generación de señal en tiempo real
-│   ├── analysis/
-│   │   └── shap_analysis.py           # Importancia de features (SHAP)
+│   │   ├── signal_generator.py            # Señal en tiempo real (single-ticker)
+│   │   └── portfolio_signal_generator.py  # Pesos cartera (Portfolio RL)
 │   ├── backtesting/
-│   │   ├── backtest.py                # Simulación histórica completa
-│   │   └── simulate.py                # Paper trading
+│   │   ├── backtest.py                    # Backtest ensemble
+│   │   ├── simulate.py                    # Simulación paper trading
+│   │   └── portfolio_simulate.py          # Simulación portfolio G1
 │   ├── dashboard/
-│   │   └── app.py                     # Dashboard Streamlit (opcional)
+│   │   └── app.py                         # Dashboard Streamlit (7 tabs)
 │   ├── data/
-│   │   └── fetch_data.py              # Descarga de datos (yfinance)
+│   │   ├── fetch_data.py                  # Descarga yfinance
+│   │   └── trade_logger.py                # Log de operaciones ejecutadas
 │   ├── database/
-│   │   ├── signal_store.py            # Persistencia en SQLite
-│   │   └── performance_tracker.py     # Evaluación y reentrenamiento automático
-│   ├── features/
-│   │   ├── indicators.py              # Agregador de todos los indicadores
-│   │   ├── earnings.py                # Calendario de earnings
-│   │   ├── elliott_waves.py           # ZigZag + Fibonacci
-│   │   ├── market_context.py          # SPX, VIX, QQQ
-│   │   ├── momentum.py                # MACD, ATR, ADX
-│   │   ├── regime.py                  # MA50, MA200, bull/bear
-│   │   ├── sector.py                  # QQQ, META, put/call ratio
-│   │   ├── sentiment.py               # Feature de sentimiento (caché SQLite)
-│   │   ├── sentiment_downloader.py    # Descarga de titulares
-│   │   └── sentiment_historical.py    # Procesado histórico con FinBERT
-│   ├── models/
-│   │   ├── transformer_model.py       # Transformer PyTorch (largo y corto)
-│   │   ├── xgboost_model.py           # Modelo XGBoost
-│   │   ├── meta_learner.py            # Meta-learner de stacking (9 features)
-│   │   ├── ensemble.py                # Fusión + gating + incertidumbre
-│   │   ├── walkforward.py             # Validación walk-forward
-│   │   ├── calibration.py             # Platt Scaling (opcional)
-│   │   └── optuna_tuner.py            # Búsqueda bayesiana de hiperparámetros
+│   │   ├── signal_store.py                # Persistencia SQLite
+│   │   └── performance_tracker.py         # Evaluación + reentrenamiento automático
 │   ├── execution/
-│   │   └── alpaca_executor.py         # Cliente Alpaca: BUY/SELL con position sizing
+│   │   └── alpaca_executor.py             # Cliente Alpaca (Signal Gate + Hysteresis)
+│   ├── features/
+│   │   ├── indicators.py                  # Agregador de las 36 features
+│   │   ├── elliott_waves.py               # ZigZag + Fibonacci
+│   │   ├── market_context.py              # SPX, VIX, QQQ, GLD
+│   │   ├── momentum.py                    # MACD, ATR, ADX
+│   │   ├── regime.py                      # MA50, MA200, bull/bear
+│   │   ├── sector.py                      # QQQ, META, put/call
+│   │   ├── earnings.py                    # Calendario earnings
+│   │   ├── sentiment.py                   # Feature FinBERT (caché)
+│   │   ├── sentiment_downloader.py
+│   │   └── sentiment_historical.py
+│   ├── models/
+│   │   ├── transformer_model.py           # Transformer PyTorch (largo/corto)
+│   │   ├── xgboost_model.py               # XGBoost
+│   │   ├── meta_learner.py                # Stacking (9 features)
+│   │   ├── ensemble.py                    # Fusión + gating + incertidumbre
+│   │   ├── walkforward.py                 # Walk-forward validation
+│   │   ├── calibration.py                 # Platt Scaling (opcional)
+│   │   └── optuna_tuner.py                # Búsqueda bayesiana de hiperparámetros
 │   ├── notifications/
-│   │   └── telegram_notifier.py       # Envío de alertas a Telegram
+│   │   └── telegram_notifier.py           # Alertas Telegram
 │   ├── rl/
-│   │   ├── __init__.py
-│   │   ├── environment.py             # TradingEnv: estado, acción, reward
-│   │   ├── policy.py                  # LSTMActorCritic + BetaMPS (MPS-compatible)
-│   │   ├── agent.py                   # PPOAgent: GAE + clipped update
-│   │   ├── trainer.py                 # Bucle de entrenamiento + champion protection
-│   │   └── rl_predictor.py            # Inferencia: load, predict, predict_batch
+│   │   ├── environment.py                 # TradingEnv individual (reward, state)
+│   │   ├── policy.py                      # LSTMActorCritic + BetaMPS
+│   │   ├── agent.py                       # PPOAgent (GAE + clipped update)
+│   │   ├── trainer.py                     # Entrenamiento + champion protection
+│   │   ├── rl_predictor.py                # Inferencia RL individual
+│   │   ├── portfolio_environment.py       # PortfolioEnv (9 tickers, Dirichlet)
+│   │   ├── portfolio_policy.py            # SharedLSTM + CrossTicker
+│   │   ├── portfolio_trainer.py           # Entrenamiento Portfolio RL G1
+│   │   ├── portfolio_continual.py         # EWC: init_ewc() + daily_update()
+│   │   └── ewc.py                         # Fisher Information Matrix + penalización
 │   └── utils/
-│       ├── config.py                  # Carga y acceso a settings.yaml
-│       └── logger.py                  # Logger con salida a consola y fichero
-├── tests/                             # Suite de tests (pytest)
+│       ├── config.py                      # Carga settings.yaml (per-ticker aware)
+│       └── logger.py
+├── tests/                                 # pytest (132 tests)
+│   ├── test_indicators.py
+│   ├── test_elliott_waves.py
+│   ├── test_signal_store.py
+│   ├── test_signal_generator.py
+│   ├── test_backtest.py
+│   ├── test_model_versioning.py
+│   ├── test_alpaca_executor.py            # G3: _sold_today per-ticker
+│   └── test_paper_trade_all.py            # G3: hysteresis + conviction scaling
+├── retrain_all.sh                         # Reentrenamiento completo (14-18h)
 ├── requirements.txt
 ├── Dockerfile
 └── docker-compose.yml
@@ -689,61 +540,56 @@ InvestorSpecialistAgent/
 
 ---
 
-## Flujo de entrenamiento completo
+## Flujo de primer despliegue
 
 ```bash
-# 1. Entrenar ensemble supervisado
-python -m src.main train --ticker GOOGL
+# 1. Reentrenamiento completo (14-18h — hacer una vez en VPS)
+bash retrain_all.sh | tee logs/retrain_all.log
 
-# 2. Entrenar agente RL (datos 2010-2021, ~1-2h en M3 Pro MPS)
-python -m src.main train-rl --ticker GOOGL
+# 2. Verificar señales
+python -m src.main signal-all
+python -m src.main portfolio-signal
 
-# 3. Re-entrenar meta-learner con prob_rl como 9ª feature
-python -m src.main train --ticker GOOGL
+# 3. Dry-run paper trading
+python -m src.main paper-trade-all --dry-run
 
-# 4. Validar
-python -m src.main backtest --ticker GOOGL
-python -m src.main walkforward --ticker GOOGL
-
-# 5. Señal diaria (solo señal, sin ejecución)
-python -m src.main signal --ticker GOOGL
-
-# 6. Ejecutar señal en Alpaca manualmente
-python -m src.main paper-trade --ticker GOOGL --dry-run   # prueba
-python -m src.main paper-trade --ticker GOOGL             # opera en paper
-
-# 7. Scheduler automático (señal + ejecución Alpaca + reentrenamiento)
-python -m src.main schedule --ticker GOOGL
+# 4. Arrancar scheduler autónomo
+python -m src.main schedule
 ```
 
 ---
 
-## Dependencias
+## Tests
+
+```bash
+# Suite completa (132 tests, ~2s)
+python -m pytest tests/ -q
+
+# Por módulo
+python -m pytest tests/test_paper_trade_all.py -v   # G3: hysteresis + conviction
+python -m pytest tests/test_alpaca_executor.py -v    # G3: _sold_today per-ticker
+```
+
+---
+
+## Dependencias principales
 
 ```
-torch>=2.0               # Transformer + PPO RL (MPS/CUDA/CPU)
-xgboost>=2.0             # Modelo XGBoost
-optuna>=3.0              # Optimización bayesiana de hiperparámetros
-shap>=0.44               # Importancia de features
-scikit-learn>=1.3        # MinMaxScaler, LogisticRegression, métricas
-scipy
+torch>=2.0          # Transformer + PPO RL (MPS/CUDA/CPU)
+xgboost>=2.0        # Clasificador individual
+scikit-learn>=1.3   # Meta-learner, scalers, métricas
+optuna>=3.0         # Optimización bayesiana
+shap>=0.44          # Importancia de features
 pandas>=2.0
 numpy>=1.24
-yfinance>=0.2            # Datos de mercado (OHLCV, earnings, opciones)
-transformers>=4.30       # FinBERT (sentimiento de noticias)
-tokenizers
-safetensors
-huggingface-hub
-nltk
-datasets
-joblib                   # Serialización de modelos
-PyYAML
+yfinance>=0.2       # Datos OHLCV + earnings + opciones
+transformers>=4.30  # FinBERT (sentimiento)
+alpaca-py           # Ejecución de órdenes en Alpaca
+schedule            # Scheduler diario/semanal
 python-dotenv
-requests                 # API de Telegram
-schedule                 # Scheduler de ejecución diaria
-alpaca-py                # Ejecución de órdenes en Alpaca (paper/live)
-streamlit                # Dashboard web (opcional)
-matplotlib
+PyYAML
+requests            # Telegram API
+streamlit           # Dashboard (opcional)
 pytest
 ```
 

@@ -1,14 +1,15 @@
 services:
 
-  # ── Agente: señal diaria ────────────────────────────────────────────────────
+  # ── Agente: scheduler G3 portfolio multi-ticker ────────────────────────────
   agent:
     build: .
-    command: ["schedule", "--ticker", "GOOGL"]
-    env_file: .env           # TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID
+    command: ["schedule"]    # modo portfolio G3 — sin --ticker = 9 tickers
+    env_file: .env           # TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ALPACA_API_KEY, ALPACA_SECRET_KEY
     volumes:
-      - ./data:/app/data               # persistir datos descargados y señales
+      - ./data:/app/data               # persistir datos, señales y lock files
       - ./logs:/app/logs               # persistir logs
       - ./src/models:/app/src/models   # persistir modelos entrenados
+      - ./retrain_all.sh:/app/retrain_all.sh  # necesario para retrain trimestral
       - hf_cache:/app/cache/huggingface  # caché FinBERT (~500 MB, persistida)
     restart: unless-stopped
 

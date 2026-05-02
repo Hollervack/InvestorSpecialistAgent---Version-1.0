@@ -1,17 +1,22 @@
 """
-Features de contexto de mercado: S&P 500, VIX y tipos de interés (TNX).
+Features de contexto de mercado: S&P 500, VIX, tipos de interés (TNX) y oro (GLD).
 
   spx_ret_1d   — retorno diario del S&P 500
   spx_ret_5d   — retorno de la última semana
   vix          — nivel del VIX (volatilidad implícita)
   vix_ret_1d   — cambio diario del VIX
-  googl_vs_spx — fuerza relativa GOOGL vs SPX a 1 día
+  googl_vs_spx — fuerza relativa ticker vs SPX a 1 día
   tnx_yield    — rendimiento del bono a 10 años (nivel, ej. 4.5)
   tnx_ret_1d   — cambio diario del rendimiento (subida de tipos = bajada tech)
+  gld_ret_1d   — retorno diario del oro (risk-off: oro sube → tech baja)
+  gld_ret_5d   — retorno semanal del oro (tendencia de refugio seguro)
 
 El TNX es una señal macro clave para tech: cuando los tipos suben, el
 valor presente de los beneficios futuros (que tech tiene a largo plazo) cae,
 presionando las valoraciones. GOOGL cayó ~40% en 2022 con la subida de tipos.
+
+GLD captura el régimen risk-off: cuando el oro sube con fuerza, los inversores
+huyen de renta variable y especialmente de tech de alto crecimiento.
 """
 from __future__ import annotations
 
@@ -30,6 +35,8 @@ MARKET_CONTEXT_COLUMNS = [
     "googl_vs_spx",
     "tnx_yield",
     "tnx_ret_1d",
+    "gld_ret_1d",
+    "gld_ret_5d",
 ]
 
 
@@ -76,32 +83,35 @@ def add_market_context(df: pd.DataFrame) -> pd.DataFrame:
     try:
         from src.data.cache_manager import get_cached_ohlcv
 
+        start_str = df.index.min().strftime("%Y-%m-%d")
         logger.debug(
             "Cargando SPX, VIX y TNX (caché incremental, rango df: %s → %s)...",
             df.index.min().date(), df.index.max().date(),
         )
 
-        spx_raw = get_cached_ohlcv("^GSPC")["Close"]
-        vix_raw = get_cached_ohlcv("^VIX")["Close"]
-        tnx_raw = get_cached_ohlcv("^TNX")["Close"]
+        spx_raw = get_cached_ohlcv("^GSPC", start_date=start_str)["Close"]
+        vix_raw = get_cached_ohlcv("^VIX",  start_date=start_str)["Close"]
+        tnx_raw = get_cached_ohlcv("^TNX",  start_date=start_str)["Close"]
+        gld_raw = get_cached_ohlcv("GLD",   start_date=start_str)["Close"]
 
         spx = _strip_tz(spx_raw).reindex(df.index).ffill()
         vix = _strip_tz(vix_raw).reindex(df.index).ffill()
         tnx = _strip_tz(tnx_raw).reindex(df.index).ffill()
+        gld = _strip_tz(gld_raw).reindex(df.index).ffill()
 
         if spx.isna().all() or vix.isna().all():
             logger.warning("SPX o VIX vacíos tras alinear con el índice — omitiendo contexto.")
             return df
 
         # ── S&P 500 ───────────────────────────────────────────────────────
-        df["spx_ret_1d"] = spx.pct_change(1)
-        df["spx_ret_5d"] = spx.pct_change(5)
+        df["spx_ret_1d"] = spx.pct_change(1, fill_method=None)
+        df["spx_ret_5d"] = spx.pct_change(5, fill_method=None)
 
         # ── VIX ───────────────────────────────────────────────────────────
         df["vix"]        = vix
-        df["vix_ret_1d"] = vix.pct_change(1)
+        df["vix_ret_1d"] = vix.pct_change(1, fill_method=None)
 
-        # ── Fuerza relativa GOOGL vs SPX ──────────────────────────────────
+        # ── Fuerza relativa ticker vs SPX ─────────────────────────────────
         df["googl_vs_spx"] = df["Close"].pct_change(1) - df["spx_ret_1d"]
 
         # ── TNX (10Y Treasury yield) ──────────────────────────────────────
@@ -111,6 +121,10 @@ def add_market_context(df: pd.DataFrame) -> pd.DataFrame:
         # en niveles pero sí estacionario en cambios absolutos.
         df["tnx_yield"]  = tnx
         df["tnx_ret_1d"] = tnx.diff(1) * 100
+
+        # ── GLD (oro como indicador macro risk-off) ───────────────────────
+        df["gld_ret_1d"] = gld.pct_change(1, fill_method=None)
+        df["gld_ret_5d"] = gld.pct_change(5, fill_method=None)
 
         nan_count = df[MARKET_CONTEXT_COLUMNS].isna().any(axis=1).sum()
         logger.debug(

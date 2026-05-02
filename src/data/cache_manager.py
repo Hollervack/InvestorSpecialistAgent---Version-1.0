@@ -16,6 +16,7 @@ Ubicación: data/cache/{TICKER}_ohlcv.pkl
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import pandas as pd
@@ -29,12 +30,18 @@ _CACHE_DIR = Path("data/cache")
 
 
 def _strip_tz(df: pd.DataFrame) -> pd.DataFrame:
-    if df.index.tz is not None:
+    if df.empty:
+        return df
+    if hasattr(df.index, "tz") and df.index.tz is not None:
         df.index = df.index.tz_localize(None)
     return df
 
 
-def get_cached_ohlcv(ticker: str, fallback_period: str = "2y") -> pd.DataFrame:
+def get_cached_ohlcv(
+    ticker: str,
+    fallback_period: str = "2y",
+    start_date: str | None = None,
+) -> pd.DataFrame:
     """
     Devuelve datos OHLCV del ticker con el precio más reciente disponible.
 
@@ -43,8 +50,11 @@ def get_cached_ohlcv(ticker: str, fallback_period: str = "2y") -> pd.DataFrame:
     añade al DataFrame devuelto, pero no se persiste en disco.
 
     Args:
-        ticker: símbolo de Yahoo Finance (ej. "GOOGL", "^VIX", "QQQ").
+        ticker:          símbolo de Yahoo Finance (ej. "GOOGL", "^VIX", "QQQ").
         fallback_period: período yfinance para el cold start (ej. "2y", "5y").
+        start_date:      si se indica, el caché se extiende hacia atrás hasta
+                         esta fecha cuando no cubre el rango solicitado.
+                         Útil para entrenar RL con datos históricos largos (2010+).
 
     Returns:
         DataFrame con índice DatetimeIndex tz-naive, barras históricas completas
@@ -58,6 +68,36 @@ def get_cached_ohlcv(ticker: str, fallback_period: str = "2y") -> pd.DataFrame:
 
     if cache_path.exists():
         df_cached = _strip_tz(pd.read_pickle(cache_path))
+
+        # Backfill: si start_date está antes del mínimo del caché, descargar hacia atrás
+        if start_date is not None:
+            requested = pd.Timestamp(start_date).normalize()
+            if df_cached.index.min().normalize() > requested:
+                end_backfill = df_cached.index.min().strftime("%Y-%m-%d")
+                logger.info(
+                    "Extendiendo caché %s hacia atrás: %s → %s...",
+                    ticker, start_date, end_backfill,
+                )
+                try:
+                    # Suprimir ERROR de yfinance para tickers con IPO posterior a start_date
+                    _yf_log = logging.getLogger("yfinance")
+                    _prev_level = _yf_log.level
+                    _yf_log.setLevel(logging.CRITICAL)
+                    try:
+                        df_hist = _strip_tz(yf.Ticker(ticker).history(start=start_date, end=end_backfill))
+                    finally:
+                        _yf_log.setLevel(_prev_level)
+                    if not df_hist.empty:
+                        df_cached = pd.concat([df_hist, df_cached])
+                        df_cached = df_cached[~df_cached.index.duplicated(keep="last")].sort_index()
+                        df_cached[df_cached.index < today].to_pickle(cache_path)
+                        logger.info(
+                            "Caché %s extendido: +%d barras históricas (desde %s)",
+                            ticker, len(df_hist), start_date,
+                        )
+                except Exception as exc:
+                    logger.warning("No se pudo extender caché %s hacia atrás: %s", ticker, exc)
+
         last_date = df_cached.index.max()
 
         # Paso 1: actualizar el cache con días completos pendientes (hasta ayer)
