@@ -35,12 +35,17 @@ logger = get_logger(__name__)
 
 TICKER_TO_ALIASES: dict[str, list[str]] = {
     "GOOGL": ["google", "alphabet", "googl", "goog"],
-    "AAPL":  ["apple", "aapl"],
-    "MSFT":  ["microsoft", "msft"],
-    "NVDA":  ["nvidia", "nvda"],
+    "AAPL":  ["apple", "aapl", "iphone"],
+    "MSFT":  ["microsoft", "msft", "azure"],
+    "NVDA":  ["nvidia", "nvda", "jensen huang"],
     "META":  ["meta", "facebook", "fb", "meta platforms"],
-    "AMZN":  ["amazon", "amzn"],
+    "AMZN":  ["amazon", "amzn", "aws"],
+    "AVGO":  ["broadcom", "avgo", "hock tan"],
     "TSLA":  ["tesla", "tsla"],
+    "JPM":   ["jpmorgan", "jp morgan", "jamie dimon", "jpm", "chase"],
+    "XOM":   ["exxon", "exxonmobil", "xom", "exxon mobil"],
+    "LLY":   ["eli lilly", "lilly", "lly", "ozempic", "tirzepatide", "mounjaro"],
+    "GLD":   ["gold", "gold etf", "bullion", "precious metals"],
 }
 
 # Tickers alternativos que algunos datasets usan para el mismo activo

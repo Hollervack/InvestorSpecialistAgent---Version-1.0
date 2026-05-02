@@ -98,10 +98,17 @@ def _make_processed_df(n: int = 150, seed: int = 0) -> pd.DataFrame:
 
 
 class TestRunBacktest:
+    """
+    El patch de _load_ensemble_models (side_effect=FileNotFoundError) fuerza
+    run_backtest al modo RSI+Bollinger (use_ensemble=False), evitando la carga
+    de modelos reales que causa segfault cuando los ficheros son stale.
+    """
+
+    @patch("src.backtesting.backtest._load_ensemble_models", side_effect=FileNotFoundError)
     @patch("src.backtesting.backtest.calculate_all_indicators")
     @patch("src.backtesting.backtest.save_signal")
     @patch("src.backtesting.backtest.yf.Ticker")
-    def test_returns_dict_with_expected_keys(self, mock_ticker, mock_save, mock_calc):
+    def test_returns_dict_with_expected_keys(self, mock_ticker, mock_save, mock_calc, _):
         mock_ticker.return_value.history.return_value = _make_raw_df()
         mock_calc.return_value = _make_processed_df()
 
@@ -116,10 +123,11 @@ class TestRunBacktest:
                     "hit_rate_pct", "avg_return_pct", "total_return_pct"):
             assert key in result, f"Clave faltante: {key}"
 
+    @patch("src.backtesting.backtest._load_ensemble_models", side_effect=FileNotFoundError)
     @patch("src.backtesting.backtest.calculate_all_indicators")
     @patch("src.backtesting.backtest.save_signal")
     @patch("src.backtesting.backtest.yf.Ticker")
-    def test_signals_breakdown_sums_to_total(self, mock_ticker, mock_save, mock_calc):
+    def test_signals_breakdown_sums_to_total(self, mock_ticker, mock_save, mock_calc, _):
         mock_ticker.return_value.history.return_value = _make_raw_df()
         mock_calc.return_value = _make_processed_df()
 
@@ -127,46 +135,51 @@ class TestRunBacktest:
         bd = result["signals_breakdown"]
         assert bd["COMPRA"] + bd["VENDE"] + bd["ESPERA"] == result["total_signals"]
 
+    @patch("src.backtesting.backtest._load_ensemble_models", side_effect=FileNotFoundError)
     @patch("src.backtesting.backtest.calculate_all_indicators")
     @patch("src.backtesting.backtest.save_signal")
     @patch("src.backtesting.backtest.yf.Ticker")
-    def test_hit_rate_between_0_and_100(self, mock_ticker, mock_save, mock_calc):
+    def test_hit_rate_between_0_and_100(self, mock_ticker, mock_save, mock_calc, _):
         mock_ticker.return_value.history.return_value = _make_raw_df()
         mock_calc.return_value = _make_processed_df()
 
         result = run_backtest("AAPL", save_to_db=False)
         assert 0.0 <= result["hit_rate_pct"] <= 100.0
 
+    @patch("src.backtesting.backtest._load_ensemble_models", side_effect=FileNotFoundError)
     @patch("src.backtesting.backtest.calculate_all_indicators")
     @patch("src.backtesting.backtest.save_signal")
     @patch("src.backtesting.backtest.yf.Ticker")
-    def test_saves_to_db_when_enabled(self, mock_ticker, mock_save, mock_calc):
+    def test_saves_to_db_when_enabled(self, mock_ticker, mock_save, mock_calc, _):
         mock_ticker.return_value.history.return_value = _make_raw_df()
         mock_calc.return_value = _make_processed_df()
 
         run_backtest("AAPL", save_to_db=True)
         assert mock_save.called
 
+    @patch("src.backtesting.backtest._load_ensemble_models", side_effect=FileNotFoundError)
     @patch("src.backtesting.backtest.calculate_all_indicators")
     @patch("src.backtesting.backtest.save_signal")
     @patch("src.backtesting.backtest.yf.Ticker")
-    def test_no_db_calls_when_disabled(self, mock_ticker, mock_save, mock_calc):
+    def test_no_db_calls_when_disabled(self, mock_ticker, mock_save, mock_calc, _):
         mock_ticker.return_value.history.return_value = _make_raw_df()
         mock_calc.return_value = _make_processed_df()
 
         run_backtest("AAPL", save_to_db=False)
         mock_save.assert_not_called()
 
+    @patch("src.backtesting.backtest._load_ensemble_models", side_effect=FileNotFoundError)
     @patch("src.backtesting.backtest.yf.Ticker")
-    def test_raises_on_empty_data(self, mock_ticker):
+    def test_raises_on_empty_data(self, mock_ticker, _):
         mock_ticker.return_value.history.return_value = pd.DataFrame()
 
         with pytest.raises(ValueError, match="No hay datos"):
             run_backtest("FAKE", save_to_db=False)
 
+    @patch("src.backtesting.backtest._load_ensemble_models", side_effect=FileNotFoundError)
     @patch("src.backtesting.backtest.calculate_all_indicators")
     @patch("src.backtesting.backtest.yf.Ticker")
-    def test_raises_when_too_few_rows(self, mock_ticker, mock_calc):
+    def test_raises_when_too_few_rows(self, mock_ticker, mock_calc, _):
         mock_ticker.return_value.history.return_value = _make_raw_df(10)
         mock_calc.return_value = _make_processed_df(10)
 

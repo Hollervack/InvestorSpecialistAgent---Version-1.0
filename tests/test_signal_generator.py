@@ -90,12 +90,16 @@ def _make_processed_sg(n: int = 80, seed: int = 1) -> pd.DataFrame:
 
 
 class TestGetFreshData:
+    """
+    get_fresh_data usa get_cached_ohlcv (cache_manager) en lugar de yf directamente.
+    Se parchea a ese nivel para evitar llamadas de red reales.
+    """
+
     @patch("src.agent.signal_generator.calculate_all_indicators")
-    @patch("src.agent.signal_generator.yf.Ticker")
-    def test_returns_dataframe_with_indicators(self, mock_ticker, mock_calc):
-        raw_df = _make_processed_sg(80)
-        mock_ticker.return_value.history.return_value = raw_df
-        mock_calc.return_value = _make_processed_sg(80)
+    @patch("src.agent.signal_generator.get_cached_ohlcv")
+    def test_returns_dataframe_with_indicators(self, mock_cache, mock_calc):
+        mock_cache.return_value = _make_processed_sg(80)
+        mock_calc.return_value  = _make_processed_sg(80)
 
         result = get_fresh_data(window=60)
 
@@ -103,25 +107,25 @@ class TestGetFreshData:
         for col in ("RSI", "BB_upper", "BB_lower", "MA20"):
             assert col in result.columns, f"Columna faltante: {col}"
 
-    @patch("src.agent.signal_generator.yf.Ticker")
-    def test_raises_on_empty_response(self, mock_ticker):
-        mock_ticker.return_value.history.return_value = pd.DataFrame()
+    @patch("src.agent.signal_generator.get_cached_ohlcv")
+    def test_raises_on_empty_response(self, mock_cache):
+        mock_cache.return_value = pd.DataFrame()
 
         with pytest.raises(ValueError, match="No se obtuvieron datos"):
             get_fresh_data(window=60)
 
     @patch("src.agent.signal_generator.calculate_all_indicators")
-    @patch("src.agent.signal_generator.yf.Ticker")
-    def test_raises_when_insufficient_rows(self, mock_ticker, mock_calc):
-        mock_ticker.return_value.history.return_value = _make_processed_sg(10)
-        mock_calc.return_value = _make_processed_sg(10)  # muy pocas para window=60
+    @patch("src.agent.signal_generator.get_cached_ohlcv")
+    def test_raises_when_insufficient_rows(self, mock_cache, mock_calc):
+        mock_cache.return_value = _make_processed_sg(10)
+        mock_calc.return_value  = _make_processed_sg(10)
 
         with pytest.raises(ValueError):
             get_fresh_data(window=60)
 
-    @patch("src.agent.signal_generator.yf.Ticker")
-    def test_raises_on_network_error(self, mock_ticker):
-        mock_ticker.return_value.history.side_effect = ConnectionError("sin red")
+    @patch("src.agent.signal_generator.get_cached_ohlcv")
+    def test_raises_on_network_error(self, mock_cache):
+        mock_cache.side_effect = ConnectionError("sin red")
 
         with pytest.raises(ConnectionError):
             get_fresh_data(window=60)

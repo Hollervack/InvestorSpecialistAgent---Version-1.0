@@ -47,25 +47,28 @@ def _get_device() -> torch.device:
 def get_rl_config() -> dict:
     """Lee la sección [rl] del settings.yaml con valores por defecto robustos."""
     defaults = {
-        "n_epochs":           200,
-        "episode_len":        252,
-        "hidden_size":        128,
-        "lstm_layers":        2,
-        "clip_eps":           0.2,
-        "value_coef":         0.5,
-        "entropy_coef":       0.01,
-        "learning_rate":      3e-4,
-        "gamma":              0.99,
-        "lam":                0.95,
-        "transaction_cost":   0.0025,
-        "train_start":        "2010-01-01",
-        "train_end":          "2021-12-31",
-        "augmentation_noise": 0.005,
-        "ppo_epochs":         4,
-        "weight":             0.20,
-        "batch_size":         64,
-        "reward_mode":        "simple",
-        "sortino_lambda":     2.0,
+        "n_epochs":              200,
+        "episode_len":           252,
+        "hidden_size":           128,
+        "lstm_layers":           2,
+        "clip_eps":              0.2,
+        "value_coef":            0.5,
+        "entropy_coef":          0.01,
+        "learning_rate":         3e-4,
+        "gamma":                 0.99,
+        "lam":                   0.95,
+        "transaction_cost":      0.0025,
+        "train_start":           "2010-01-01",
+        "train_end":             "2021-12-31",
+        "augmentation_noise":    0.005,
+        "ppo_epochs":            4,
+        "weight":                0.20,
+        "batch_size":            64,
+        "reward_mode":           "sortino",
+        "sortino_lambda":        2.0,
+        "concentration_lambda":  0.008,
+        "holding_lambda":        0.0002,
+        "max_holding_days":      20,
     }
     try:
         cfg = get("rl") or {}
@@ -96,6 +99,11 @@ def train_rl_agent(
     """
     import yfinance as yf
     from src.features.indicators import calculate_all_indicators
+    from src.utils import config as cfg_module
+
+    # Actualizar config ticker para que indicadores (sector, sentiment, earnings)
+    # usen el activo correcto en vez del default GOOGL
+    cfg_module.load_config()["data"]["ticker"] = ticker
 
     features_list = get("model", "features")
     window        = get("model", "window")
@@ -142,6 +150,9 @@ def train_rl_agent(
         episode_len=cfg["episode_len"],
         reward_mode=cfg["reward_mode"],
         sortino_lambda=cfg["sortino_lambda"],
+        concentration_lambda=cfg["concentration_lambda"],
+        holding_lambda=cfg["holding_lambda"],
+        max_holding_days=cfg["max_holding_days"],
     )
 
     # 3. Política y agente PPO
@@ -222,6 +233,20 @@ def train_rl_agent(
     # Si el nuevo es peor, elimina el nuevo y restaura el campeón.
     champion_path = _get_previous_champion(ticker, exclude_path=best_path)
     if champion_path is not None:
+        # Verificar compatibilidad de features antes de cargar el campeón.
+        # Si el número de features cambió (ej. se añadieron GLD macro), el checkpoint
+        # antiguo es incompatible y se descarta en lugar de lanzar RuntimeError.
+        import torch as _torch
+        _champ_ckpt = _torch.load(champion_path, map_location=agent.device, weights_only=True)
+        if _champ_ckpt.get("n_features") != n_features:
+            print(
+                f"[RL] Campeón anterior ignorado: arquitectura incompatible "
+                f"({_champ_ckpt.get('n_features')} features vs {n_features} actuales). "
+                "Nuevo modelo establecido como campeón."
+            )
+            champion_path = None
+
+    if champion_path is not None:
         print(f"[RL] Comparando con campeón anterior: {os.path.basename(champion_path)}")
         new_metrics  = evaluate_rl_agent(agent,                  ticker, verbose=False)
         champ_agent  = _load_agent_from_path(champion_path, device=agent.device)
@@ -288,7 +313,10 @@ def evaluate_rl_agent(
     """
     import yfinance as yf
     from src.features.indicators import calculate_all_indicators
+    from src.utils import config as cfg_module
     from sklearn.preprocessing import MinMaxScaler
+
+    cfg_module.load_config()["data"]["ticker"] = ticker
 
     cfg           = get_rl_config()
     features_list = get("model", "features")

@@ -41,6 +41,8 @@ model:
   - ticker_vs_qqq
   - meta_ret_1d
   - sentiment_score
+  - gld_ret_1d
+  - gld_ret_5d
   lstm_units:
   - 192
   - 128
@@ -85,7 +87,7 @@ signals:
   rsi_oversold: 30
   uncertainty_threshold: 0.12
 backtesting:
-  start_date: '2022-01-01'
+  start_date: '2024-01-01'
   end_date: null
   min_rows: 100
 scheduler:
@@ -95,8 +97,18 @@ scheduler:
   urgent_high: 0.75
   urgent_low: 0.25
   urgent_cooldown_hours: 2
-  retrain_day: saturday   # día de la semana para el check de reentrenamiento
-  retrain_time: '08:00'   # hora Madrid — entrena durante el fin de semana sin interferir con mercado
+  retrain_day: saturday         # día del mantenimiento semanal completo
+  retrain_time: '08:00'         # hora Madrid — un único job: retrain → CSV refresh → EWC reinit (secuencial)
+  quarterly_retrain_time: '23:00'  # viernes 23:00 Madrid — retrain_all.sh cada ~90 días (automático)
+  portfolio_update_day: monday   # día para portfolio-update G2 (EWC continual learning)
+  portfolio_update_time: '07:00' # hora Madrid — antes de la apertura del mercado
+  # Nota: portfolio_refresh_time y portfolio_reinit_ewc_time ya no se usan en el scheduler.
+  # El mantenimiento semanal los ejecuta en orden desde retrain_time.
+  # G3: checks intradiarios del portfolio (hora Madrid = ET+6h)
+  # 15:00 = 9:00 ET (pre-apertura)  |  18:30 = 12:30 ET (mediodía)  |  22:00 = 16:00 ET (cierre)
+  # El último check del día envía siempre el resumen completo por Telegram.
+  # Los anteriores envían Telegram sólo si hay órdenes ejecutadas.
+  portfolio_run_times: ['15:00', '18:30', '22:00']
 sentiment:
   enabled: true
   history_cutoff_days: 30
@@ -111,14 +123,41 @@ logging:
   file: logs/agent.log
   format: '%(asctime)s [%(levelname)s] %(name)s: %(message)s'
   date_format: '%Y-%m-%d %H:%M:%S'
+competitors:
+  GOOGL: META
+  AAPL: MSFT
+  MSFT: GOOGL
+  NVDA: AMD
+  AMZN: META
+  AVGO: MRVL
+  JPM: BAC
+  XOM: CVX
+  LLY: NVO
+  GLD: SLV
+
+# Overrides por ticker — sobreescriben las secciones globales correspondientes.
+# Útil para activos con perfil de volatilidad distinto (ej. NVDA ~70% anual vs ~30% GOOGL).
+per_ticker:
+  NVDA:
+    model:
+      window: 30
+      target_horizon: 1
+    signals:
+      lstm_threshold: 0.65
+      rsi_overbought: 75
+      rsi_oversold: 25
+    rl:
+      n_epochs: 1500
+
 alpaca:
   api_key: ""        # override con ALPACA_API_KEY en .env o variables de entorno
   secret_key: ""     # override con ALPACA_SECRET_KEY en .env o variables de entorno
   paper: true
   base_url: "https://paper-api.alpaca.markets"
-  position_size_pct: 0.20   # fracción del equity por operación base (20%)
-  max_position_pct: 0.50    # máximo 50% del equity en una sola posición
-  # política de venta: máximo una orden por día natural (ver AlpacaExecutor._consume_sell_budget)
+  position_size_pct: 0.20   # fracción del equity por operación base en modo single-ticker (20%)
+  max_position_pct: 0.50    # máximo 50% del equity en una sola posición (single-ticker)
+  hysteresis_pct: 0.05      # paper-trade-all: sólo opera si diferencia vs target > 5pp (evita micro-trades)
+  # política de venta: máximo una orden por ticker por día natural (ver AlpacaExecutor._consume_sell_budget)
 rl:
   enabled: true
   # Arquitectura Actor-Critic LSTM
@@ -138,9 +177,9 @@ rl:
   n_epochs: 1000
   episode_len: 252
   transaction_cost: 0.0025
-  # Datos de entrenamiento (separados del test supervisado 2022+)
+  # Datos de entrenamiento (separados del test supervisado 2024+)
   train_start: '2010-01-01'
-  train_end: '2021-12-31'
+  train_end: '2023-12-31'
   # Augmentación
   augmentation_noise: 0.005
   # Peso del agente RL en el blend final con el ensemble supervisado
@@ -148,5 +187,52 @@ rl:
   weight: 0.20
   # Función de recompensa: 'simple' o 'sortino'
   # sortino: penaliza el downside al cuadrado → menor drawdown a costa de algo de retorno
-  reward_mode: simple
+  reward_mode: sortino
   sortino_lambda: 2.0
+  # Anti-degeneracy penalties (evitan agentes siempre-largo, siempre-corto o nunca-operan)
+  # concentration_lambda: penaliza posiciones |action-0.5| > 0.3 (acción >0.8 o <0.2)
+  concentration_lambda: 0.008
+  # holding_lambda: penaliza mantenerse en la misma zona >max_holding_days días consecutivos
+  holding_lambda: 0.0002
+  max_holding_days: 20
+
+portfolio_rl:
+  tickers:
+    - GOOGL
+    - AAPL
+    - MSFT
+    - AMZN
+    - AVGO
+    - NVDA
+    - JPM
+    - LLY
+    - XOM
+  window: 40
+  hidden_size: 256
+  lstm_layers: 2
+  episode_len: 252
+  n_epochs: 3000
+  learning_rate: 0.0003
+  clip_eps: 0.2
+  value_coef: 0.5
+  entropy_coef: 0.02
+  ppo_epochs: 4
+  batch_size: 32
+  gamma: 0.99
+  lam: 0.95
+  transaction_cost: 0.0025
+  max_single_weight: 0.40    # hard cap por ticker (era 0.80 → reducido para diversificación)
+  soft_max_weight: 0.25      # umbral suave: penaliza cuadráticamente pesos > 25%
+  concentration_lambda: 0.02 # intensidad de la penalización de concentración portfolio
+  train_start: '2010-01-01'
+  train_end: '2023-12-31'
+  augmentation_noise: 0.003
+  reward_mode: 'relative'
+  sortino_lambda: 2.0
+
+continual_learning:
+  ewc_lambda: 500.0      # fuerza de regularización EWC — mayor = más protección del conocimiento G1
+  n_ppo_epochs: 5        # épocas PPO por actualización diaria
+  batch_size: 16         # batch más pequeño que en G1 (datos recientes son pocos)
+  update_window: 60      # días de trading a usar en cada actualización (~3 meses)
+  fisher_samples: 100    # muestras para estimar la Fisher Information Matrix

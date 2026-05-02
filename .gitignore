@@ -209,6 +209,9 @@ __marimo__/
 # Claude Code
 .claude/
 
+# Continue
+.continue/
+
 # Environment variables
 .env
 
@@ -228,6 +231,8 @@ data/signals.db-wal
 # Modelos entrenados (binarios grandes)
 src/models/*.keras
 src/models/*.pkl
+src/models/*.pt
+src/models/*.json
 
 # Logs
 *.log

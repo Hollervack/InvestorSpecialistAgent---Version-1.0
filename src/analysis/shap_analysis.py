@@ -86,8 +86,8 @@ def run_shap_analysis(
     fi["pct"]  = fi["importance"] / total * 100
 
     # ── 5. SHAP beeswarm plot ─────────────────────────────────────────────────
-    os.makedirs("data/processed", exist_ok=True)
-    plot_path = f"data/processed/{ticker}_shap_summary.png"
+    os.makedirs("data", exist_ok=True)
+    plot_path = f"data/{ticker}_shap_summary.png"
 
     plt.figure(figsize=(10, max(6, max_display * 0.35)))
     shap.summary_plot(
