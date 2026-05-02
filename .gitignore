@@ -209,6 +209,9 @@ __marimo__/
 # Claude Code
 .claude/
 
+# Continue
+.continue/
+
 # Environment variables
 .env
 
