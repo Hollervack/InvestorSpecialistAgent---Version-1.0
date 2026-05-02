@@ -1,7 +1,8 @@
 # ── Core ML ───────────────────────────────────────────────────────────────────
 # NOTA VPS: instalar PyTorch CPU antes de este fichero:
 #   pip install torch --index-url https://download.pytorch.org/whl/cpu
-torch==2.11.0
+torch
+tensorflow-cpu
 numpy==1.26.4
 scikit-learn==1.8.0
 xgboost==2.1.4
@@ -39,6 +40,7 @@ datasets==4.8.4
 
 # ── Ejecución automatizada (Alpaca paper/live trading) ───────────────────────
 alpaca-py
+lxml
 
 # ── Testing ───────────────────────────────────────────────────────────────────
 pytest==8.3.5
