@@ -212,8 +212,8 @@ __marimo__/
 # Continue
 .continue/
 
-# Conversaciones exportadas (datos personales)
-docs/conversaciones/
+# Documentación local (datos personales, no subir)
+docs/
 
 # Environment variables
 .env
