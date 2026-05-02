@@ -221,7 +221,9 @@ portfolio_rl:
   gamma: 0.99
   lam: 0.95
   transaction_cost: 0.0025
-  max_single_weight: 0.80
+  max_single_weight: 0.40    # hard cap por ticker (era 0.80 → reducido para diversificación)
+  soft_max_weight: 0.25      # umbral suave: penaliza cuadráticamente pesos > 25%
+  concentration_lambda: 0.02 # intensidad de la penalización de concentración portfolio
   train_start: '2010-01-01'
   train_end: '2023-12-31'
   augmentation_noise: 0.003

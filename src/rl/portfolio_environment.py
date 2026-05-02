@@ -70,24 +70,30 @@ class PortfolioTradingEnv:
 
     def __init__(
         self,
-        prices:            np.ndarray,
-        features:          np.ndarray,
-        tickers:           list[str],
-        window:            int            = 40,
-        episode_len:       int            = 252,
-        transaction_cost:  float          = 0.0025,
-        max_single_weight: float          = 0.40,
-        reward_mode:       str            = "relative",
-        sortino_lambda:    float          = 2.0,
-        signals:           np.ndarray | None = None,
+        prices:               np.ndarray,
+        features:             np.ndarray,
+        tickers:              list[str],
+        window:               int               = 40,
+        episode_len:          int               = 252,
+        transaction_cost:     float             = 0.0025,
+        max_single_weight:    float             = 0.40,
+        reward_mode:          str               = "relative",
+        sortino_lambda:       float             = 2.0,
+        concentration_lambda: float             = 0.02,
+        soft_max_weight:      float             = 0.25,
+        signals:              np.ndarray | None = None,
     ):
         """
         Args:
-            prices:   (n_dates, n_tickers) — precios de cierre alineados
-            features: (n_dates, n_tickers, n_features) — features alineadas
-            tickers:  lista de símbolos en el mismo orden que los arrays
-            signals:  (n_dates, n_tickers) — prob_up de cada modelo individual.
-                      Si se proporciona, se añade como feature extra al estado.
+            prices:               (n_dates, n_tickers) — precios de cierre alineados
+            features:             (n_dates, n_tickers, n_features) — features alineadas
+            tickers:              lista de símbolos en el mismo orden que los arrays
+            signals:              (n_dates, n_tickers) — prob_up de cada modelo individual.
+                                  Si se proporciona, se añade como feature extra al estado.
+            concentration_lambda: penaliza pesos individuales > soft_max_weight
+                                  → evita concentrar todo en un solo ticker (tipo XOM=80%)
+            soft_max_weight:      umbral suave por ticker antes de activar la penalización
+                                  (por debajo: sin penalización; por encima: penalización cuadrática)
         """
         self.prices     = prices.astype(np.float64)
         self.features   = features.astype(np.float32)
@@ -101,12 +107,14 @@ class PortfolioTradingEnv:
         self.signals          = signals
         self.n_features_total = self.n_features + (1 if signals is not None else 0)
 
-        self.window         = window
-        self.episode_len    = episode_len
-        self.tc             = transaction_cost
-        self.max_w          = max_single_weight
-        self.reward_mode    = reward_mode
-        self.sortino_lambda = sortino_lambda
+        self.window               = window
+        self.episode_len          = episode_len
+        self.tc                   = transaction_cost
+        self.max_w                = max_single_weight
+        self.reward_mode          = reward_mode
+        self.sortino_lambda       = sortino_lambda
+        self.concentration_lambda = concentration_lambda
+        self.soft_max_weight      = soft_max_weight
 
         self.t       = None
         self.t_end   = None
@@ -144,6 +152,14 @@ class PortfolioTradingEnv:
             reward   = net_ret - self.sortino_lambda * downside ** 2
         else:
             reward = net_ret
+
+        # ── Concentration penalty — evita concentrar todo en un solo ticker
+        # Penaliza cuadráticamente cada peso que supere soft_max_weight.
+        # Ejemplo: XOM=80%, soft_max=25% → penalty = λ × (0.55)² × 1 ticker
+        if self.concentration_lambda > 0.0:
+            for w_i in new_weights:
+                excess = max(0.0, float(w_i) - self.soft_max_weight)
+                reward -= self.concentration_lambda * excess ** 2
 
         self.weights = new_weights.copy()
         self.t      += 1

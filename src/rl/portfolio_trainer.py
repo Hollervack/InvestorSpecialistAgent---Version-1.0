@@ -140,12 +140,14 @@ def _get_portfolio_config() -> dict:
         "gamma":             0.99,
         "lam":               0.95,
         "transaction_cost":  0.0025,
-        "max_single_weight": 0.40,
-        "train_start":       "2010-01-01",
-        "train_end":         "2021-12-31",
-        "augmentation_noise": 0.003,
-        "reward_mode":       "relative",
-        "sortino_lambda":    2.0,
+        "max_single_weight":    0.40,
+        "soft_max_weight":      0.25,
+        "concentration_lambda": 0.02,
+        "train_start":          "2010-01-01",
+        "train_end":            "2021-12-31",
+        "augmentation_noise":   0.003,
+        "reward_mode":          "relative",
+        "sortino_lambda":       2.0,
     }
     try:
         cfg = get("portfolio_rl") or {}
@@ -288,6 +290,8 @@ def train_portfolio_agent(
         max_single_weight=cfg["max_single_weight"],
         reward_mode=cfg["reward_mode"],
         sortino_lambda=cfg["sortino_lambda"],
+        concentration_lambda=cfg["concentration_lambda"],
+        soft_max_weight=cfg["soft_max_weight"],
         signals=signals,
     )
 
